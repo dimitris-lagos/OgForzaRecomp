@@ -1,0 +1,11 @@
+# build.cmd (forza/build.py): downloaded dependencies, pipeline and build
+# trees, the built game and what it writes at run time
+/deps/
+/work/
+/out/
+# Never committed: the game's files, saves, console keys, logs
+*.xbe
+*.log
+__pycache__/
+# Generated from the game's DSP code
+/forza/src/gp/

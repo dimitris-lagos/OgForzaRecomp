@@ -1,0 +1,165 @@
+# Changelog
+
+Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
+before they were proposed upstream. Kept from the port's earlier README.
+
+### Unreleased
+
+**Runtime: per-event diagnostics are capped by default**
+
+A sampling profile of one title put 48% of its main thread in `WriteFile` while
+stderr went to a slow disk, and about 14% on an NVMe drive: the runtime wrote a
+line, and flushed it, for every file read, path translation, open and event.
+Moving the log took that title from about 22 to 47 fps. Warnings, errors, crash
+reports and the one-time boot lines are unchanged. What changed, and the switch
+for each:
+
+- **`[READ]`, `[PATH]`, the `[FILE]` line of each successful `NtCreateFile` and
+  `[BRIDGE] NtCreateEvent` print their first 16 lines each, then one
+  `[IO] ... RECOMP_IO_TRACE=1 prints every one` notice.** `RECOMP_IO_TRACE=1`
+  prints every line, as before; `0` is off. Failures are not capped: a failed
+  open still prints `FAILED` every time (unless `RECOMP_MISSING_FILES` has named
+  the path), and a read that fails for any reason but the end of the file has
+  its own 16 lines. `RECOMP_MISSING_FILES=all` still prints every successful
+  open. A DVD IOCTL prints once per distinct code, which is what the line is
+  for; under `RECOMP_IO_TRACE=1` every one prints.
+- **`[KERNEL] summary` backs off.** The gap between summaries doubles from 2 s
+  to a cap of 60 s, so a long run writes tens of lines of it, not a thousand.
+  `RECOMP_KERNEL_SUMMARY=<seconds>` fixes the gap (`2` is the old rate) and `0`
+  turns the summary off. The `[KERNEL] #N` call lines still follow
+  `RECOMP_KERNEL_LOG_BUDGET`.
+- **`[UNIMPL] untranslated instruction REACHED` prints once per address**, again
+  at 10, 100, 1000 ... hits with the count, and reads `RECOMP_UNIMPL_TRAP` once
+  instead of on every hit. The old cap was 50 lines in all, spent by whichever
+  site ran first. `RECOMP_UNIMPL_TRAP=1` still stops at the first hit. *The
+  function lives in the game project: copy `recomp_unimpl()` from
+  `templates/new-game/src/recomp_manual.c` over your own, or it keeps its old
+  output.*
+
+`tests/kernel_io_trace` covers the caps and the switches, one process per mode,
+and `tests/recomp_unimpl` builds the template's `recomp_unimpl()` and checks it.
+
+**Kernel**
+
+- **One folder per cache partition.** `\Device\Harddisk0\Partition3`,
+  `Partition4` and `Partition5` (X:, Y: and Z:, the utility drives XAPI
+  mounts for a title) used to share `<save_dir>/Cache`. A title that mounts
+  two of them -- Forza Motorsport puts Z: on Partition5 and its secondary
+  utility drive N: on Partition4 -- saw `N:\x` and `Z:\x` as one file, and
+  formatting one partition threw away the other's files. Each now has
+  `<save_dir>/Cache/PartitionN`; `Z:` opened without a mount is Partition5.
+  Files an earlier build left in `<save_dir>/Cache` itself are not moved
+  (nothing says which partition they were on): the title rebuilds its
+  caches, the runtime says once that they are there, and deleting them
+  reclaims the space. `TitleCache`, `UDATA` and `TDATA` are unchanged.
+- **`RECOMP_CACHE_DIR=<dir>`** puts the cache partitions on another drive,
+  independent of the save dir; the saves stay where they are.
+- **`RECOMP_CACHE_VOLATILE=1`** empties the cache partitions at every start
+  and resets their images, so the title sees a first boot each run, as if
+  the caches were memory; on Windows what it writes there is
+  `FILE_ATTRIBUTE_TEMPORARY`, so the OS keeps it in memory while it can.
+  Only `<cache_dir>/Partition3` to `/Partition5` are ever emptied, and not
+  at all when the cache root is empty, relative, a drive root or inside a
+  save tree. Both backends. `tests/kernel_path` covers the mapping, the root,
+  the wipe and its guards. See `src/kernel/README.md`, *Path Setup*.
+- **`RECOMP_XBOX_KEYS=<file>` makes the key exports real.** XAPI signs save
+  games with HMAC-SHA1 keyed from `XboxSignatureKey` and `XboxHDKey`, which
+  the runtime exported as zeros: a title computed signatures no console would
+  accept, so it rejected the saves a console had written and wrote ones a
+  console would reject. The keys come from your own console, in a local text
+  file (`XboxCertificateKey = <32 hex digits>`, `XboxHDKey = <32 hex digits>`,
+  one per line) that only the variable names; there is no default location.
+  The exports are filled before the title's entry point: `XboxHDKey`
+  as given, `XboxSignatureKey` and the alternate keys derived from the XBE
+  certificate. The toolkit ships no key, a log line names a key only by the
+  first 8 hex digits of its SHA-256, and without a usable file the exports
+  stay zero with one notice. `tests/kernel_console_keys` checks it with
+  synthetic keys. See *Console keys for save signatures* above and
+  `src/kernel/README.md`.
+- **XAPI fibers work: `recomp_fiber_switch()`.** `SwitchToFiber` is a guest
+  stack switch (store esp in the fiber it leaves, load it from the one it
+  enters, pop and return), and a lifted `ret` returns to its C caller
+  instead: a new fiber's start routine never ran, and a title that does its
+  profile and save loading on a fiber (Forza Motorsport) froze there. The
+  runtime now runs each guest stack that is switched to on a host fiber
+  (Windows fibers, `ucontext` elsewhere): a title's hand-written
+  `SwitchToFiber` calls `recomp_fiber_switch(resume_esp, first_run)` where
+  the original loads esp, and `recomp_fiber_release()` from its
+  `DeleteFiber`. A context resumes only on the host thread it last ran on
+  (thread-local register addresses are cached across calls); a switch from
+  another thread is refused and reported. `tests/recomp_fiber` covers start,
+  resume, register and SEH-head preservation, self-switch, the cross-thread
+  refusal and release. See `src/kernel/README.md`, *Fibers*.
+- **`RECOMP_DEBUG_WINDOW=1`: a live view of every guest thread.** A second
+  window (Windows) refreshes once a second with the frame count and fps,
+  the guest CPU's owner, and for each guest thread the kernel call it is in
+  and for how long, the nesting that led there, and its host call stack
+  named from the linker map (`<exe>.map`, or `RECOMP_DEBUG_MAP`): lifted
+  functions as `sub_XXXXXXXX`, plus guest names from `RECOMP_DEBUG_NAMES`;
+  then the suspended fibers. F12 there asks for a state snapshot, and the
+  text copies to the clipboard. The thread registry the snapshots use now
+  comes on for either variable. `tests/debug_window` covers the map, the
+  names and the text of a live capture. See `src/kernel/README.md`,
+  *Live debug window*.
+- **`RECOMP_PROFILE`: where the time goes, per guest function.** A build
+  option (off by default; `-DRECOMP_PROFILE=ON` in a separate build tree)
+  that times every call through `RECOMP_ABI_CALL` -- direct calls, guarded
+  indirect arms, and the dispatch of `RECOMP_ICALL*` and `RECOMP_ITAIL` --
+  on per-thread shadow stacks, one per host fiber. Per function: calls,
+  inclusive min / max / total and self time; per caller->callee pair:
+  calls. Dumped to `RECOMP_PROFILE_OUT/profile.json` every
+  `RECOMP_PROFILE_EVERY_S` seconds, at exit and on F12. Composes with
+  `RECOMP_ABI_CHECK` and `RECOMP_CALL_PROFILE`; a longjmp or a lost fiber
+  switch is resynchronised and counted. About 15 ns per call on the test
+  machine (60 M profiled calls/s against 775 M plain); nothing at all when
+  off. `tools/xprofile.py` imports dumps into SQLite and answers `top`,
+  `diff` and `todo` (unnamed functions by calls x self time: the naming
+  queue). `tests/recomp_profile` and `tools/test_xprofile.py` cover it.
+  See `src/kernel/README.md`, *Timing profile*.
+
+**Graphics**
+
+- **The pushbuffer executor can draw on the GPU (phase A).**
+  `RECOMP_NV2A_BACKEND=d3d11` (with `RECOMP_PB_EXEC`) hands each batch to a
+  D3D11 back end instead of the CPU rasteriser, which runs a 3D race at about
+  2 fps. A new interface, `src/kernel/nv2a_gpu_backend.h`, passes what the
+  title asked for rather than CPU-transformed triangles: the vertex arrays as
+  laid out, the indices and primitive, the vertex program (program memory and
+  constants) or the fixed-function state, texture stages 0-3, the raw
+  combiner registers, the surfaces and the blend/depth/stencil/cull/alpha
+  state, plus clears and the flip. The back end (`src/video/nv2a_d3d11.c`)
+  runs vertex programs as HLSL written from the interpreter's own decoding
+  (`src/kernel/nv2a_vsh_hlsl.c`), fixed-function transform and lighting in a
+  built-in shader, uploads and caches textures from guest memory, keeps
+  colour and depth targets on the GPU and presents them through the
+  framebuffer window at the flip. Pixels are texture stage 0 times the
+  diffuse colour for now: combiners (phase B), render-to-texture and guest
+  readback (C) and the fast paths (D) follow. Off by default; a project
+  created from `templates/new-game` calls `nv2a_d3d11_install_from_env()`,
+  an existing one adds that call after `xbox_kernel_bridge_init()`.
+  `RECOMP_NV2A_D3D11_WARP=1` renders on WARP. `tests/nv2a_gpu_d3d11` draws
+  the same pushbuffer scenes through both paths on a WARP device and
+  compares the images. See `src/kernel/README.md`, *GPU back end*.
+
+**Input**
+
+- **A port's own key map, and the player's.** The keyboard pad
+  (`RECOMP_KEYBOARD`) resolved one fixed map. A port now installs the keys
+  that suit its title before the guest runs
+  (`xbox_InputKeyboardSetBindings`, from the map text
+  `xbox_InputKeyboardMapParse` reads: `a = Enter, E`, `right_trigger = W`,
+  one control per line), and `RECOMP_KEYBOARD_MAP=<file>` puts the player's
+  lines on top of either without a rebuild. Found porting a racing title
+  whose menus want A on Enter and whose triggers want W and S, which the
+  fixed map put on 1 and 3.
+- **`RECOMP_KEY_SCRIPT`** presses keys on a timeline, `RECOMP_PAD_SCRIPT`'s
+  syntax with key names (`30000:escape:300,45000:enter`), through the same
+  bindings as a real key: it drives a title with nobody at the keyboard and
+  shows that a key reaches it. `tests/input_keyboard_bindings` checks the
+  map text, the port's map, the file and the script
+  (see [src/input/README.md](src/input/README.md)).
+- **`RECOMP_INPUT_DIAG` prints the USB pad's report as it changes**
+  (`[INPUT] pad0 report: digital=0x10 ...`), beside its once-a-second
+  sample, which caught a 300 ms press about one time in three and so could
+  not say whether a press it did not show had left.
+

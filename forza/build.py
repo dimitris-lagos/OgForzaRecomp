@@ -1,0 +1,286 @@
+"""Build the Forza Motorsport PC port from the game's own files.
+
+    build.cmd <game folder> [--out DIR] [--jobs N] [--no-ltcg] [--skip-pipeline] [--any-xbe]
+
+<game folder> holds the game as dumped from the disc: default.xbe and the
+media folders. Nothing is written into it. Everything this script makes goes
+under the checkout:
+
+    deps/    downloaded dependencies (capstone for Python, SDL3, the pad database)
+    work/    the lift pipeline's output (generated C) and the CMake build tree
+    out/     the game: forza_recomp.exe, SDL3.dll, gamecontrollerdb.txt and
+             runs/settings.ini pointing at <game folder>
+
+Steps: check the prerequisites (Python 3.10+, Visual Studio 2019 or 2022 with
+the C++ workload, CMake from PATH or from Visual Studio), fetch the
+dependencies at fixed versions (checked by SHA-256), check that default.xbe
+is the build the port was made for, lift it to C (xbe_parser, disasm,
+func_id, abi_analysis, recomp), configure and build with MSVC, copy the
+result to out/.
+"""
+import argparse
+import configparser
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent      # the checkout
+XR = ROOT / "xboxrecomp"                           # the runtime and the lift tools (submodule)
+PROJECT = ROOT / "forza"
+
+# The retail v1.0 default.xbe the generated code, the hand-written functions
+# (forza/src/recomp_manual.c) and the seeds were made against.
+XBE_SHA256 = "7ec434dd97b22026b91d494c8acb4359221174b34b2e464301ef7e86703da569"
+
+CAPSTONE = "capstone==5.0.9"
+SDL3_VERSION = "3.4.18"
+SDL3_URL = ("https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/"
+            "SDL3-devel-3.4.18-VC.zip")
+SDL3_SHA256 = "78d84602ae616cfe26b33a73b7d3b9b6b56e8a6650e53d92c9c6ca938f747acd"
+PADDB_URL = ("https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/"
+             "22a98f6339abf4b6ca6cb061443a70e4f7ab252d/gamecontrollerdb.txt")
+PADDB_SHA256 = "0f17831b6a9e0e9fc2f52bf8ab1bef1d30ffd307d966c2118e556db345ea7e96"
+
+# The sections the disassembler sweeps besides .text (the title's code lives
+# in these too: middleware libraries and the game's own init/UI sections).
+CODE_SECTIONS = ("BINK,BINK16,BINK16M,BINK16MX,BINK16X2,BINK32,BINK32A,BINK32M,BINK32MX,"
+                 "BINK32X2,BINK4444,BINK5551,BINKYUY2,D3D,D3DX,DSOUND,FZFULLUI,FZGINIT,"
+                 "WMADEC,XACTENG,XGRPH,XNET,XONLINE,XPP")
+
+VS_GENERATORS = {16: "Visual Studio 16 2019", 17: "Visual Studio 17 2022"}
+
+
+def say(msg):
+    print(f"[build] {msg}", flush=True)
+
+
+def fail(msg):
+    print(f"\n[build] ERROR: {msg}", file=sys.stderr, flush=True)
+    sys.exit(1)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def download(url, dest, digest):
+    if dest.exists() and sha256(dest) == digest:
+        return
+    say(f"downloading {url}")
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as f:
+        shutil.copyfileobj(r, f)
+    if sha256(tmp) != digest:
+        tmp.unlink()
+        fail(f"{url}: unexpected SHA-256 (download damaged or changed)")
+    tmp.replace(dest)
+
+
+def find_vs():
+    """(installation path, major version) of the newest Visual Studio with MSVC x64."""
+    vswhere = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                   "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    if not vswhere.exists():
+        fail("Visual Studio not found. Install Visual Studio 2019 or 2022 with the"
+             " 'Desktop development with C++' workload.")
+    out = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+                          "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                          "-property", "installationPath"],
+                         capture_output=True, text=True).stdout.strip()
+    ver = subprocess.run([str(vswhere), "-latest", "-products", "*", "-requires",
+                          "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                          "-property", "installationVersion"],
+                         capture_output=True, text=True).stdout.strip()
+    if not out or not ver:
+        fail("Visual Studio has no C++ compiler. Add the 'Desktop development with C++'"
+             " workload in the Visual Studio Installer.")
+    major = int(ver.split(".")[0])
+    if major not in VS_GENERATORS:
+        fail(f"Visual Studio {ver} is not supported here; use 2019 or 2022.")
+    return Path(out), major
+
+
+def find_cmake(vs_path):
+    exe = shutil.which("cmake")
+    if exe:
+        return exe
+    bundled = (vs_path / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" / "CMake"
+               / "CMake" / "bin" / "cmake.exe")
+    if bundled.exists():
+        return str(bundled)
+    fail("CMake not found. Install it (cmake.org) or the 'C++ CMake tools for Windows'"
+         " component of Visual Studio.")
+
+
+def run(cmd, log=None, env=None, cwd=None):
+    t0 = time.time()
+    if log:
+        with open(log, "w", encoding="utf-8", errors="replace") as f:
+            rc = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd).returncode
+    else:
+        rc = subprocess.run(cmd, env=env, cwd=cwd).returncode
+    if rc != 0:
+        if log:
+            tail = Path(log).read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
+            print("\n".join(tail), file=sys.stderr)
+            fail(f"step failed (exit {rc}); full log: {log}")
+        fail(f"step failed (exit {rc})")
+    return time.time() - t0
+
+
+def deps(dep_dir):
+    dep_dir.mkdir(parents=True, exist_ok=True)
+    pydir = dep_dir / "python"
+    # From the installed package's metadata, without importing it: an import
+    # loads capstone.dll into this process, and pip cannot replace it then.
+    want = CAPSTONE.split("==")[1]
+    have = any(p.name == f"capstone-{want}.dist-info" for p in pydir.glob("capstone-*.dist-info"))
+    if not have:
+        say(f"installing {CAPSTONE} into deps/python")
+        run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--upgrade",
+             "--target", str(pydir), CAPSTONE])
+    sdl_zip = dep_dir / f"SDL3-devel-{SDL3_VERSION}-VC.zip"
+    download(SDL3_URL, sdl_zip, SDL3_SHA256)
+    sdl_dir = dep_dir / f"SDL3-{SDL3_VERSION}"
+    if not (sdl_dir / "cmake" / "SDL3Config.cmake").exists():
+        with zipfile.ZipFile(sdl_zip) as z:
+            z.extractall(dep_dir)
+    paddb = dep_dir / "gamecontrollerdb.txt"
+    download(PADDB_URL, paddb, PADDB_SHA256)
+    return pydir, sdl_dir / "cmake", paddb
+
+
+def pipeline(xbe, out, pydir):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(pydir), str(XR)])
+    env["PYTHONIOENCODING"] = "utf-8"
+    logs = out / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    py = [sys.executable, "-m"]
+    steps = [
+        ("parse", py + ["tools.xbe_parser", str(xbe), "--json", str(out / "analysis.json")]),
+        ("disasm", py + ["tools.disasm", str(xbe), "-o", str(out / "disasm"), "--analysis-json",
+                         str(out / "analysis.json"), "-v", "--text-only", "--extra-sections",
+                         CODE_SECTIONS, "--seed-functions", str(PROJECT / "seed_functions.json")]),
+        ("funcid", py + ["tools.func_id", str(xbe), "-v", "-o", str(out / "func_id"),
+                         "--functions", str(out / "disasm" / "functions.json"),
+                         "--strings", str(out / "disasm" / "strings.json"),
+                         "--xrefs", str(out / "disasm" / "xrefs.json")]),
+        ("abi", py + ["tools.abi_analysis", str(xbe), "-v", "--disasm-dir", str(out / "disasm"),
+                      "--func-id-dir", str(out / "func_id"), "--output-dir", str(out / "abi")]),
+        ("recomp", py + ["tools.recomp", str(xbe), "--all", "--split", "250",
+                         "--disasm-dir", str(out / "disasm"), "--func-id-dir", str(out / "func_id"),
+                         "--abi-dir", str(out / "abi"), "--gen-dir", str(out / "gen"),
+                         "-o", str(out / "recomp"),
+                         "--exclude-manual", str(PROJECT / "src" / "recomp_manual.c"),
+                         "--reg-cache", "--mmio-functions", str(PROJECT / "mmio_functions.json"),
+                         "--back-edge-yield"]),
+    ]
+    if (out / "gen").exists():
+        shutil.rmtree(out / "gen")
+    for name, cmd in steps:
+        say(f"lift: {name} ...")
+        secs = run(cmd, log=logs / f"{name}.log", env=env, cwd=str(XR))
+        say(f"lift: {name} done ({secs:.0f} s)")
+
+
+def write_settings(out_dir, game_dir):
+    ini = out_dir / "runs" / "settings.ini"
+    ini.parent.mkdir(parents=True, exist_ok=True)
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.optionxform = str
+    if ini.exists():
+        cp.read(ini, encoding="mbcs")  # GetPrivateProfileStringA reads the ANSI code page
+    if not cp.has_section("paths"):
+        cp.add_section("paths")
+    # Relative to out_dir, the folder the exe starts in (main.c fz_find_home);
+    # absolute only when the game is on another drive.
+    try:
+        rel = os.path.relpath(game_dir, out_dir)
+    except ValueError:
+        rel = str(game_dir)
+    cp.set("paths", "game_dir", rel)
+    with open(ini, "w", encoding="mbcs") as f:
+        cp.write(f, space_around_delimiters=False)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("game_dir", help="folder with the game's default.xbe and media")
+    ap.add_argument("--out", default=str(ROOT / "out"), help="where the game goes (default: out)")
+    ap.add_argument("--jobs", type=int, default=4, help="parallel MSBuild projects (default 4)")
+    ap.add_argument("--no-ltcg", action="store_true",
+                    help="no whole-program optimisation: faster, lighter build, slower game")
+    ap.add_argument("--skip-pipeline", action="store_true",
+                    help="reuse work/pipeline/gen from an earlier run")
+    ap.add_argument("--any-xbe", action="store_true",
+                    help="build even if default.xbe is not the expected v1.0 build")
+    a = ap.parse_args()
+
+    if sys.version_info < (3, 10):
+        fail("Python 3.10 or newer is needed.")
+    game = Path(a.game_dir).resolve()
+    xbe = game / "default.xbe"
+    if not xbe.exists():
+        fail(f"{xbe} not found: give the folder that contains default.xbe.")
+    if sha256(xbe) != XBE_SHA256:
+        if not a.any_xbe:
+            fail("default.xbe is not the retail v1.0 build this port was made for"
+                 " (a different region, revision or a patched file). --any-xbe builds anyway,"
+                 " but the result will most likely not run.")
+        say("warning: default.xbe differs from the expected build (--any-xbe)")
+    vs_path, vs_major = find_vs()
+    cmake = find_cmake(vs_path)
+    say(f"Visual Studio {vs_major} at {vs_path}; CMake {cmake}")
+
+    if not (XR / "src" / "kernel").is_dir():
+        fail("xboxrecomp/ is empty: clone with --recurse-submodules, or run"
+             " 'git submodule update --init' in this folder.")
+    work = ROOT / "work"
+    pydir, sdl_cmake, paddb = deps(ROOT / "deps")
+
+    gen = work / "pipeline" / "gen"
+    if a.skip_pipeline and (gen / "recomp_funcs.h").exists():
+        say("lift: reusing work/pipeline/gen")
+    else:
+        pipeline(xbe, work / "pipeline", pydir)
+
+    build = work / "build"
+    say("configure ...")
+    run([cmake, "-S", str(PROJECT), "-B", str(build), "-G", VS_GENERATORS[vs_major], "-A", "x64",
+         f"-DXBOXRECOMP_DIR={XR}", f"-DRECOMP_GEN_DIR={gen}",
+         f"-DFORZA_SDL3_DIR={sdl_cmake}", f"-DFORZA_PAD_DB={paddb}",
+         "-DXBOXRECOMP_BUILD_TESTS=OFF",
+         f"-DFORZA_LTCG={'OFF' if a.no_ltcg else 'ON'}",
+         f"-DFORZA_VOLATILE_ISO={'OFF' if a.no_ltcg else 'ON'}"],
+        log=work / "configure.log")
+    say("compile (the generated code is large: 15-60 minutes) ...")
+    secs = run([cmake, "--build", str(build), "--config", "Release", "--target", "forza_recomp",
+                "--", f"/m:{max(1, a.jobs)}", "/nodeReuse:false", "/v:minimal"],
+               log=work / "build.log")
+    say(f"compile done ({secs / 60:.0f} min)")
+
+    rel = build / "Release"
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    for name in ("forza_recomp.exe", "SDL3.dll", "gamecontrollerdb.txt", "forza_recomp.map"):
+        if (rel / name).exists():
+            shutil.copy2(rel / name, out / name)
+    write_settings(out, game)
+    say(f"done: {out / 'forza_recomp.exe'}")
+    say("start it with a double-click; the settings window opens first"
+        " (Files tab: saves and console keys are optional).")
+
+
+if __name__ == "__main__":
+    main()

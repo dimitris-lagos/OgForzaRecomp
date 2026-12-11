@@ -1,0 +1,1870 @@
+/* DirectSound in software (FZ_DSOUND=1, the launcher's "Sound: DirectSound").
+ *
+ * The XDK DSOUND API replaced by host functions over a software mixer, in
+ * place of the emulated APU (whose voice processor, GP DSP and effects then do
+ * not start). Xbox DirectSound is a flat C API (the C++ methods are inline
+ * wrappers), so replacing the flat functions (recomp_manual.c, section
+ * dsound-hle) covers every caller; only streams are also called through their
+ * XMediaObject vtable, whose entries are host thunks (dsound_hle_lookup).
+ *
+ * Every buffer and stream is a voice: PCM or Xbox ADPCM read straight from
+ * guest memory, resampled to 48 kHz with its volume, pitch, play and loop
+ * regions, and the volumes of the mixin buffers it feeds (SetOutputBuffer).
+ * Positions and stream packet completion come from what the mixer has
+ * actually played, so music decoding runs at playback pace. The mixer runs on
+ * its own thread under g_lock; the API takes the same lock and runs packet
+ * callbacks in DirectSoundDoWork, on the game's thread.
+ * 3D voices are attenuated by distance (rolloff curve or min/distance) and
+ * cone, panned left/right by position, and pitched by Doppler; I3DL2 sets the
+ * direct path's level and, through a high shelf, its high-frequency loss.
+ * Mix bins (speaker outputs) fold down to stereo volumes.
+ * Not modelled: the listener is fixed at the origin (right for head-relative
+ * sources, all of Forza's); envelopes, LFOs and DSP effects. SetFilter runs
+ * as the voice processor does (DLS2 low-pass, parametric band). The
+ * title's own 3D calculator (Calculate3D, GetVoiceData) runs translated; the
+ * levels it hands to Set3DVoiceData (distance, cone, front/rear, I3DL2 direct
+ * and room, Doppler, the angle as a pan) are applied here.
+ * Headroom is modelled as on the console: each voice's own (2D -6 dB by
+ * default, 3D and submix destinations 0 dB, SetHeadroom) and each mix bin's
+ * (SetMixBinHeadroom, default one 6 dB step); without it the mix was about
+ * 12 dB too hot and half the samples ran into the limiter.
+ *
+ * Enhanced audio (FZ_DSOUND_FX, default on): 8-tap windowed-sinc resampling
+ * and a stereo reverb fed only by the I3DL2 room sends, at the level and
+ * decay the title's I3DL2 listener asks for (none without one). 0: linear
+ * interpolation and no reverb. FZ_DSOUND_TONE=1 adds Redline's bass and
+ * treble shelves and a quarter wider image (off: the console has neither).
+ *
+ * Ported from Redline Recompiled (runtime/hle_dsound.c and audiofx.c), MIT
+ * License, Copyright (c) 2026 the Redline Recompiled contributors.
+ * Changes: the guest ABI of this runtime (arguments on g_esp, result in g_eax),
+ * guest memory through XBOX_PTR and xbox_HeapAlloc, output through the APU's
+ * XAudio2 backend (stereo), logging through FZ_DSOUND_LOG.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to
+ * deal in the Software without restriction, including without limitation the
+ * rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+ * sell copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions: The above copyright
+ * notice and this permission notice shall be included in all copies or
+ * substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS",
+ * WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+ * TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+ * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+#include <windows.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "recomp_types.h"
+#include "dsound_hle.h"
+#include "apu_xaudio2.h"
+#include "apu_wav.h"
+
+uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment); /* kernel/xbox_memory_layout.h */
+
+#define AUDIO_RATE 48000
+#define S_OK_ 0u
+#define E_PENDING_ 0x8000000Au
+
+/* ---------------- guest ABI ---------------- */
+
+/* stdcall: argument i of the call, above the return address */
+#define ARG(i) MEM32(g_esp + 4u + 4u * (uint32_t)(i))
+static void ret(uint32_t value, int n)
+{
+    g_eax = value;
+    g_esp += 4u + 4u * (uint32_t)n;
+}
+#define HOSTP(a) ((uint8_t *)XBOX_PTR(a))
+static float memf(uint32_t a)
+{
+    float f;
+    uint32_t bits = MEM32(a);
+    memcpy(&f, &bits, 4);
+    return f;
+}
+static float argf(int i)
+{
+    float f;
+    uint32_t bits = ARG(i);
+    memcpy(&f, &bits, 4);
+    return f;
+}
+
+static uint32_t guest_alloc(uint32_t size, uint32_t align)
+{
+    uint32_t va = xbox_HeapAlloc(size ? size : 4, align < 16 ? 16 : align);
+    if (va) memset(HOSTP(va), 0, size);
+    else fprintf(stderr, "[DSOUND] out of guest heap (%u bytes)\n", size);
+    return va;
+}
+
+/* a stdcall guest function with n arguments, from a host function the guest
+ * called (g_esp is the guest's stack); the stack is restored either way */
+static void guest_call(uint32_t target, int n, const uint32_t *args)
+{
+    uint32_t esp0 = g_esp, ra = MEM32(g_esp);
+    recomp_func_t fn = recomp_lookup_manual(target);
+    int i;
+    if (!fn) fn = recomp_lookup(target);
+    if (!fn) {
+        fprintf(stderr, "[DSOUND] callback %08X has no translation\n", target);
+        return;
+    }
+    for (i = n - 1; i >= 0; i--) {
+        g_esp -= 4;
+        MEM32(g_esp) = args[i];
+    }
+    g_esp -= 4;
+    MEM32(g_esp) = ra; /* returns, as far as the guest can tell, to our caller's caller */
+    fn();
+    g_esp = esp0;
+}
+
+#define DSBSTATUS_PLAYING 1
+#define DSBSTATUS_LOOPING 4
+#define DSBPLAY_LOOPING 1
+#define WAVE_FORMAT_XBOX_ADPCM 0x0069
+
+/* guest object: 0 vtable (streams), 4 magic, 8 kind, 0xC refs, 0x10
+ * data/callback, 0x14 size/context, 0x18 voice index + 1, 0x1C max packets */
+enum { O_VTABLE = 0, O_MAGIC = 4, O_KIND = 8, O_REFS = 0xC, O_DATA = 0x10, O_SIZE = 0x14, O_VOICE = 0x18,
+       O_MAXPKT = 0x1C, O_BYTES = 0x20 };
+enum { K_DEVICE = 1, K_BUFFER, K_STREAM };
+#define MAGIC 0x4C485344 /* "DSHL" */
+
+static uint32_t now_ms(void) { return (uint32_t)GetTickCount64(); }
+
+/* FZ_DSOUND_LOG=1: formats of new buffers and streams, and every 10 s how
+ * often each setter ran, with the five loudest voices; 2: every Play and
+ * mix-bin change too */
+static int dslog(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("FZ_DSOUND_LOG") ? atoi(getenv("FZ_DSOUND_LOG")) : 0;
+    return on;
+}
+static struct {
+    const char *name;
+    unsigned calls;
+} g_calls[64];
+static void count(const char *name)
+{
+    int i;
+    for (i = 0; i < 64 && g_calls[i].name && g_calls[i].name != name; i++) {}
+    if (i < 64) g_calls[i].name = name, g_calls[i].calls++;
+}
+
+int fz_dsound_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("FZ_DSOUND");
+        on = e && (*e == '1' || !_stricmp(e, "dsound") || !_stricmp(e, "on"));
+    }
+    return on;
+}
+
+/* ---------------- enhanced audio (audiofx) ---------------- */
+
+#define FX_TAPS 8
+#define FX_CUTS 6
+#define PHASES 256
+static volatile int g_fx_on = 1;
+static int fx_enabled(void) { return g_fx_on; }
+static const float g_cut[FX_CUTS] = {0.95f, 0.8f, 0.65f, 0.5f, 0.38f, 0.28f};
+static float g_kern[FX_CUTS][PHASES + 1][FX_TAPS];
+
+static double bessel_i0(double x)
+{
+    double sum = 1, term = 1;
+    int k;
+    for (k = 1; k < 30; k++) term *= (x / (2 * k)) * (x / (2 * k)), sum += term;
+    return sum;
+}
+
+static void kernels(void)
+{
+    const double beta = 6, norm = bessel_i0(beta);
+    int c, p, t;
+    for (c = 0; c < FX_CUTS; c++)
+        for (p = 0; p <= PHASES; p++) {
+            double f = (double)p / PHASES, sum = 0, h[FX_TAPS];
+            for (t = 0; t < FX_TAPS; t++) {
+                double x = (t - (FX_TAPS / 2 - 1)) - f, y = g_cut[c] * x, r = x / (FX_TAPS / 2);
+                double s = fabs(y) < 1e-9 ? 1 : sin(3.14159265358979 * y) / (3.14159265358979 * y);
+                double w = fabs(r) >= 1 ? 0 : bessel_i0(beta * sqrt(1 - r * r)) / norm;
+                h[t] = g_cut[c] * s * w, sum += h[t];
+            }
+            for (t = 0; t < FX_TAPS; t++) g_kern[c][p][t] = (float)(h[t] / sum); /* unity at DC */
+        }
+}
+
+/* the widest cutoff not past the output's band for a sound read `step` frames a frame */
+static int fx_cut(double step)
+{
+    double want = step > 1 ? 0.95 / step : 0.95;
+    int c = 0;
+    while (c < FX_CUTS - 1 && g_cut[c] > want + 1e-6) c++;
+    return c;
+}
+
+static const float *fx_taps(int cut, double frac) { return g_kern[cut][(int)(frac * PHASES + 0.5)]; }
+
+static const int g_comb_len[8] = {1215, 1293, 1390, 1476, 1548, 1623, 1695, 1760}; /* Freeverb's, at 48 kHz */
+static const int g_ap_len[4] = {605, 480, 371, 245};
+#define SPREAD 25
+/* Two I3DL2 reverbs, as in the title's effects image: both read the I3DL2
+ * send (through a splitter, gain 1 each), and four 2x1 mixers (effects 5..8,
+ * one per speaker) add reverb A (input 0) and reverb B (input 1) before the
+ * crosstalk effect folds them into the front pair (x0.707). The title
+ * crossfades the two with the mixers' gains (IDirectSound_SetEffectData,
+ * offsets 0x20/0x24) and sets each reverb with XAudioSetEffectData (effects
+ * 2 and 3, an I3DL2 listener); SetI3DL2Listener sets A. Read from the
+ * image's state (apu_fx's parse of the downloaded image). */
+typedef struct {
+    float comb_buf[2][8][1760 + SPREAD], comb_store[2][8], ap_buf[2][4][605 + SPREAD];
+    int comb_pos[2][8], ap_pos[2][4];
+    /* the input level (lRoom + lReverb; 0: none, -10000 mB), each comb's
+     * feedback for flDecayTime (RT60: g = 10^(-3 len / (T rate))) and the
+     * damping for flDecayHFRatio */
+    volatile float in;
+    float comb_fb[8], damp;
+} Reverb;
+static Reverb g_rv[2];
+#define FX_FIRST_MIXER 5
+#define FX_REVERB_A 2
+static volatile float g_mix[4][2] = {{1, 1}, {1, 1}, {1, 1}, {1, 1}}; /* FL FR BL BR x A B */
+static volatile long g_mix_calls, g_rv_calls[2];
+static int g_tone; /* FZ_DSOUND_TONE=1: Redline's bass/treble shelves and a quarter wider image */
+
+static float reverb_side(Reverb *r, int s, float in)
+{
+    float out = 0;
+    int i;
+    for (i = 0; i < 8; i++) {
+        int len = g_comb_len[i] + s * SPREAD, *p = &r->comb_pos[s][i];
+        float y = r->comb_buf[s][i][*p];
+        r->comb_store[s][i] = y * (1 - r->damp) + r->comb_store[s][i] * r->damp;
+        r->comb_buf[s][i][*p] = in + r->comb_store[s][i] * r->comb_fb[i];
+        if (++*p >= len) *p = 0;
+        out += y;
+    }
+    for (i = 0; i < 4; i++) {
+        int len = g_ap_len[i] + s * SPREAD, *p = &r->ap_pos[s][i];
+        float b = r->ap_buf[s][i][*p];
+        r->ap_buf[s][i][*p] = out + b * 0.5f;
+        if (++*p >= len) *p = 0;
+        out = b - out;
+    }
+    return out;
+}
+
+typedef struct {
+    float b0, b1, b2, a1, a2;
+} Biquad;
+static Biquad g_low, g_high;
+static float g_z[2][2][2]; /* per channel and filter: the transposed direct form II state */
+
+static Biquad shelf(int high, double hz, double db)
+{ /* RBJ cookbook shelves, slope 1 */
+    double A = pow(10, db / 40), w = 2 * 3.14159265358979 * hz / AUDIO_RATE, c = cos(w), al = sin(w) / 2 * sqrt(2);
+    double sa = 2 * sqrt(A) * al, b0, b1, b2, a0, a1, a2;
+    Biquad q;
+    if (high) {
+        b0 = A * ((A + 1) + (A - 1) * c + sa), b1 = -2 * A * ((A - 1) + (A + 1) * c), b2 = A * ((A + 1) + (A - 1) * c - sa);
+        a0 = (A + 1) - (A - 1) * c + sa, a1 = 2 * ((A - 1) - (A + 1) * c), a2 = (A + 1) - (A - 1) * c - sa;
+    } else {
+        b0 = A * ((A + 1) - (A - 1) * c + sa), b1 = 2 * A * ((A - 1) - (A + 1) * c), b2 = A * ((A + 1) - (A - 1) * c - sa);
+        a0 = (A + 1) + (A - 1) * c + sa, a1 = -2 * ((A - 1) + (A + 1) * c), a2 = (A + 1) + (A - 1) * c - sa;
+    }
+    q.b0 = (float)(b0 / a0), q.b1 = (float)(b1 / a0), q.b2 = (float)(b2 / a0), q.a1 = (float)(a1 / a0), q.a2 = (float)(a2 / a0);
+    return q;
+}
+
+static float run_bq(const Biquad *f, float *z, float x)
+{
+    float y = f->b0 * x + z[0];
+    z[0] = f->b1 * x - f->a1 * y + z[1];
+    z[1] = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+/* Set the reverb from I3DL2 listener values (shared by SetI3DL2Listener and
+ * the effects image's own state, which a title may never change) */
+static void reverb_set(Reverb *r, int32_t room, int32_t reverb, float t, float hf)
+{
+    int i;
+    if (!(t == t) || t < 0.1f) t = 0.1f;
+    if (t > 20) t = 20;
+    if (!(hf == hf)) hf = 0.5f;
+    for (i = 0; i < 8; i++) {
+        float g = powf(10, -3.0f * (float)g_comb_len[i] / (t * AUDIO_RATE));
+        r->comb_fb[i] = g > 0.98f ? 0.98f : g;
+    }
+    r->damp = hf >= 1 ? 0.05f : hf <= 0.1f ? 0.7f : 0.05f + 0.65f * (1 - hf) / 0.9f;
+    r->in = room <= -10000 || reverb <= -10000 ? 0 : powf(10, (float)(room + reverb) / 2000.0f);
+}
+
+static void fx_init(void)
+{
+    const char *e = getenv("FZ_DSOUND_REVERB");
+    kernels();
+    g_low = shelf(0, 100, 3), g_high = shelf(1, 10000, 1.5);
+    /* On the console the I3DL2 reverb is an effect of the title's DSP image,
+     * and it runs with the state the image downloads until the title calls
+     * SetI3DL2Listener. Forza never does in a race, yet its voices send to
+     * the reverb: the image's state reads (apu_fx, the emulated path) room +
+     * reverb -1004 mB, decay 1.49 s, HF ratio 0.86. Start from that;
+     * FZ_DSOUND_REVERB=0 keeps the reverb silent until the title sets one. */
+    reverb_set(&g_rv[0], -10000, 0, 1.49f, 0.86f);
+    reverb_set(&g_rv[1], -10000, 0, 1.49f, 0.86f);
+    if (!(e && e[0] == '0')) {
+        reverb_set(&g_rv[0], 0, -1004, 1.49f, 0.86f);
+        reverb_set(&g_rv[1], 0, -1004, 1.49f, 0.86f);
+    }
+}
+
+/* the stereo mix and its reverb sends -> the enhanced mix */
+static void fx_process(float *out, const float *send, uint32_t frames)
+{
+    uint32_t i;
+    int k;
+    float ra = g_rv[0].in * 0.015f, rb = g_rv[1].in * 0.015f;
+    float al = g_mix[0][0] * 0.70710678f, ar = g_mix[1][0] * 0.70710678f; /* crosstalk's front gain */
+    float bl = g_mix[0][1] * 0.70710678f, br = g_mix[1][1] * 0.70710678f;
+    if (!g_fx_on) return;
+    if (al == 0 && ar == 0) ra = 0;
+    if (bl == 0 && br == 0) rb = 0;
+    for (i = 0; i < frames; i++) {
+        float *o = out + (size_t)i * 2;
+        float in = send[2 * i] + send[2 * i + 1];
+        if (ra > 0) {
+            float l = reverb_side(&g_rv[0], 0, in * ra), r = reverb_side(&g_rv[0], 1, in * ra);
+            o[0] += al * l, o[1] += ar * r;
+        }
+        if (rb > 0) {
+            float l = reverb_side(&g_rv[1], 0, in * rb), r = reverb_side(&g_rv[1], 1, in * rb);
+            o[0] += bl * l, o[1] += br * r;
+        }
+        if (g_tone) {
+            float m = (o[0] + o[1]) * 0.5f, s = (o[0] - o[1]) * 0.5f * 1.25f; /* a quarter wider */
+            o[0] = m + s, o[1] = m - s;
+            for (k = 0; k < 2; k++) o[k] = run_bq(&g_high, g_z[k][1], run_bq(&g_low, g_z[k][0], o[k]));
+        }
+    }
+}
+
+/* ---------------- voices ---------------- */
+
+#define MAX_VOICES 4096 /* a race creates about 1,100 buffers */
+typedef struct {
+    uint32_t obj; /* guest object; 0: free */
+    int kind;
+    uint16_t tag, channels, align, bits; /* WAVEFORMATEX */
+    uint32_t rate, freq;                 /* the format's rate; the playback rate SetFrequency/SetPitch chose (0: rate) */
+    int playing, looping, paused;
+    double pos; /* in frames: from the play region's start, or into the stream's oldest unplayed packet */
+    uint32_t region_start, region_len, loop_start, loop_len; /* bytes, as the API gives them; length 0: to the end;
+                                                                the loop counts from the play region's start */
+    float volume;
+    uint32_t out;     /* the mixin buffer this voice feeds (SetOutputBuffer); 0: the speakers */
+    int is3d, mode3d; /* has a 3D position; DS3DMODE_NORMAL 0, HEADRELATIVE 1, DISABLE 2 */
+    float pos3d[3], min_dist, max_dist;
+    int ncurve; /* SetRolloffCurve: attenuation from min to max distance, replacing min/distance */
+    float curve[32];
+    float vel3d[3], doppler;                            /* SetVelocity (m/s), SetDopplerFactor */
+    float cone_dir[3], cone_in, cone_out, cone_outside; /* SetConeOrientation, SetConeAngles (degrees), outside gain */
+    float direct, direct_hf; /* SetI3DL2Source: direct-path gain, and its extra loss at 5 kHz in 1/100 dB */
+    float room;              /* and its room (reverb) send, -1: none set */
+    float lp[2], px[2];      /* that loss's shelf state, output and input */
+    /* SetFilter (DSFILTERDESC), as the voice processor runs it after the
+     * resampling: DLS2 resonant low-pass (modes 1, 3: FCA's low word the
+     * cutoff as 4096 log2(2 sin(pi f / 48000)), high word the damping /
+     * 0x8000; a stereo voice's right channel FCB) and one peaking band (modes
+     * 2, 3, mono 2D voices: FCB's low word the centre in the same code, high
+     * word the gain, dwQCoefficient the width). 3D voices take FCB as their
+     * I3DL2 poles instead: left to the I3DL2 shelf above. */
+    int ctrl3d;
+    int lpf, peq;
+    float lp_f[2], lp_q[2], lp_s[2][2]; /* per channel: coefficient, damping; band and low-pass state */
+    float peq_gk, peq_a1, peq_a2, peq_a3, peq_s[2];
+    int nbins;               /* mix bins (speaker outputs) and their volumes; none: front left and right at full */
+    uint32_t bin[8];
+    float bin_volume[8];
+    uint32_t cache_addr[2]; /* ADPCM: the last two blocks decoded (resampling reads across a block's edge) */
+    int16_t cache[2][65 * 6];
+    int cache_next;
+    float energy; /* sum of squares mixed since the last voice report */
+    float headroom; /* the voice's headroom as a gain: 2D voices -6 dB, 3D voices and submix destinations 0 dB */
+    /* Set3DVoiceData: the levels the title's own 3D calculator gave (vd set) */
+    int vd;
+    int32_t vdraw[14];     /* the voice data as last given, field by field (see set_voice_data) */
+    float vd_gain, vd_pan; /* distance, cone, front/rear and I3DL2 direct, as a gain; -1 left .. 1 right */
+    float vd_room;         /* the I3DL2 room (reverb) send, as a gain */
+    double vd_pitch;       /* Doppler, as a rate factor */
+} Voice;
+static Voice g_voices[MAX_VOICES];
+static CRITICAL_SECTION g_lock;
+#define LOCK() EnterCriticalSection(&g_lock)
+#define UNLOCK() LeaveCriticalSection(&g_lock)
+
+static Voice *voice(uint32_t o)
+{
+    uint32_t i = o ? MEM32(o + O_VOICE) : 0;
+    return i && i <= MAX_VOICES && g_voices[i - 1].obj == o ? &g_voices[i - 1] : NULL;
+}
+
+#define ADPCM_FRAMES 65 /* per block */
+
+static uint32_t to_frames(const Voice *v, uint32_t bytes)
+{
+    if (!v->align) return 0;
+    return v->tag == WAVE_FORMAT_XBOX_ADPCM ? bytes / v->align * ADPCM_FRAMES : bytes / v->align;
+}
+static uint32_t to_bytes(const Voice *v, uint32_t frames)
+{
+    return v->tag == WAVE_FORMAT_XBOX_ADPCM ? frames / ADPCM_FRAMES * v->align : frames * v->align;
+}
+
+/* Xbox ADPCM: IMA ADPCM in 36-byte blocks per channel (a 4-byte header with
+ * the first sample and the step index, then 64 more samples as nibbles, low
+ * first), channels interleaved by 4-byte words. The header sample is played:
+ * decoded that way the game's wave banks run on smoothly across blocks. */
+static const int16_t g_ima_step[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+    118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+    6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+    32767};
+static const int8_t g_ima_index[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+
+static void adpcm_block(const uint8_t *in, int ch, int16_t *out)
+{
+    int c, i;
+    for (c = 0; c < ch; c++) {
+        int pred = (int16_t)(in[4 * c] | in[4 * c + 1] << 8), idx = in[4 * c + 2] > 88 ? 88 : in[4 * c + 2];
+        out[c] = (int16_t)pred;
+        for (i = 0; i < 64; i++) {
+            const uint8_t *word = in + 4 * ch + ((i / 8) * ch + c) * 4;
+            int nib = (word[(i % 8) / 2] >> ((i & 1) * 4)) & 15, step = g_ima_step[idx], diff = step >> 3;
+            if (nib & 4) diff += step;
+            if (nib & 2) diff += step >> 1;
+            if (nib & 1) diff += step >> 2;
+            pred += nib & 8 ? -diff : diff;
+            pred = pred < -32768 ? -32768 : pred > 32767 ? 32767 : pred;
+            idx += g_ima_index[nib];
+            idx = idx < 0 ? 0 : idx > 88 ? 88 : idx;
+            out[(i + 1) * ch + c] = (int16_t)pred;
+        }
+    }
+}
+
+/* frame n of the sound at guest address `data`, as left and right */
+static void fetch(Voice *v, uint32_t data, uint32_t n, float *l, float *r)
+{
+    int ch = v->channels < 1 ? 1 : v->channels > 6 ? 6 : v->channels, c;
+    float s[6];
+    if (v->tag == WAVE_FORMAT_XBOX_ADPCM) {
+        uint32_t block = data + n / ADPCM_FRAMES * v->align;
+        int k = v->cache_addr[0] == block ? 0 : v->cache_addr[1] == block ? 1 : -1;
+        if (k < 0) {
+            k = v->cache_next, v->cache_next ^= 1;
+            adpcm_block(HOSTP(block), ch, v->cache[k]);
+            v->cache_addr[k] = block;
+        }
+        for (c = 0; c < ch; c++) s[c] = v->cache[k][(n % ADPCM_FRAMES) * ch + c] / 32768.0f;
+    } else if (v->bits == 8) {
+        const uint8_t *p = HOSTP(data + n * v->align);
+        for (c = 0; c < ch; c++) s[c] = (p[c] - 128) / 128.0f;
+    } else {
+        const int16_t *p = (const int16_t *)HOSTP(data + n * v->align);
+        for (c = 0; c < ch; c++) s[c] = p[c] / 32768.0f;
+    }
+    if (ch == 1) *l = *r = s[0];
+    else if (ch < 6) *l = s[0], *r = s[1];
+    else *l = s[0] + 0.7f * (s[2] + s[4]), *r = s[1] + 0.7f * (s[2] + s[5]); /* FL FR C LFE SL SR */
+}
+
+/* 3D: attenuation by distance (the rolloff curve, else min/distance) and
+ * constant-power panning by x, with the listener at the origin facing +z
+ * (DirectSound is left-handed: +x right) */
+static float dist3d(const Voice *v, float d)
+{
+    float g;
+    float lo = v->min_dist, hi = v->max_dist > lo ? v->max_dist : lo;
+    if (v->ncurve) { /* the points sit evenly up to the maximum distance, after an implied 1 at the minimum */
+        float t = d <= lo ? 0 : d >= hi ? 1 : (d - lo) / (hi - lo), x = t * v->ncurve;
+        int i = (int)x;
+        if (i >= v->ncurve) g = v->curve[v->ncurve - 1];
+        else g = (i ? v->curve[i - 1] : 1) + (v->curve[i] - (i ? v->curve[i - 1] : 1)) * (x - i);
+    } else {
+        g = lo / (d < lo ? lo : d > hi ? hi : d);
+    }
+    if ((v->cone_in < 360 || v->cone_outside != 1) && d > 1e-3f) { /* cone: by the angle off its axis to the listener */
+        float dl = sqrtf(v->cone_dir[0] * v->cone_dir[0] + v->cone_dir[1] * v->cone_dir[1] + v->cone_dir[2] * v->cone_dir[2]);
+        float cosang = dl > 0 ? -(v->cone_dir[0] * v->pos3d[0] + v->cone_dir[1] * v->pos3d[1] + v->cone_dir[2] * v->pos3d[2]) / (dl * d) : 1;
+        float ang = acosf(cosang < -1 ? -1 : cosang > 1 ? 1 : cosang) * 57.29578f, in = v->cone_in / 2, out = v->cone_out / 2;
+        float t = ang <= in ? 0 : ang >= out || out <= in ? 1 : (ang - in) / (out - in);
+        g *= powf(v->cone_outside, t); /* linear in dB between the inside and outside angles */
+    }
+    return g;
+}
+
+/* the 3D pan's scale: 1 is constant power (each side -3 dB straight
+ * ahead); FZ_DSOUND_PAN3D=boost keeps Redline's sqrt 2 (0 dB each side
+ * ahead, +3 dB on the near side), which left the race ~7 dB above the
+ * emulated APU */
+static float g_pan3d = 1.0f;
+
+static void gain3d(const Voice *v, float *l, float *r)
+{
+    float d, g, pan, a;
+    *l = *r = 1;
+    if (v->vd) {
+        a = (v->vd_pan + 1) * 0.78539816f;
+        *l = v->vd_gain * cosf(a) * g_pan3d;
+        *r = v->vd_gain * sinf(a) * g_pan3d;
+        return;
+    }
+    if (!v->is3d || v->mode3d == 2) return;
+    d = sqrtf(v->pos3d[0] * v->pos3d[0] + v->pos3d[1] * v->pos3d[1] + v->pos3d[2] * v->pos3d[2]), g = dist3d(v, d);
+    pan = d > 1e-3f ? v->pos3d[0] / d : 0, a = (pan + 1) * 0.78539816f; /* 0 .. pi/2 */
+    *l = g * cosf(a) * g_pan3d;
+    *r = g * sinf(a) * g_pan3d;
+}
+
+/* Doppler (head-relative, so the velocity is the source's relative to the
+ * listener): the pitch falls with the speed away from the listener,
+ * f' = f c / (c + v_r * factor) */
+static double doppler(const Voice *v)
+{
+    double ratio = 1;
+    int depth;
+    for (depth = 0; v && depth < 5; depth++, v = v->out ? voice(v->out) : NULL) {
+        float d = sqrtf(v->pos3d[0] * v->pos3d[0] + v->pos3d[1] * v->pos3d[1] + v->pos3d[2] * v->pos3d[2]), vr;
+        if (v->vd) {
+            ratio *= v->vd_pitch;
+            continue;
+        }
+        if (!v->is3d || v->mode3d == 2 || !v->doppler || d < 1e-3f) continue;
+        vr = (v->vel3d[0] * v->pos3d[0] + v->vel3d[1] * v->pos3d[1] + v->vel3d[2] * v->pos3d[2]) / d * v->doppler;
+        vr = vr < -170 ? -170 : vr > 170 ? 170 : vr; /* kept well short of the speed of sound */
+        ratio *= 343.3 / (343.3 + vr);
+    }
+    return ratio;
+}
+
+/* I3DL2's high-frequency loss is a level for the highs (reference 5 kHz), so
+ * it is a first-order high shelf: y = lp + g (x - lp), lp the bilinear
+ * one-pole low-pass at 2.5 kHz. Returns g; 1: off */
+#define SHELF_B 0.141705f /* K / (1 + K), K = tan(pi 2500 / 48000) */
+#define SHELF_C 0.716590f /* (1 - K) / (1 + K) */
+static float hf_gain(float mb) { return mb > -1 ? 1 : powf(10, mb / 2000); }
+
+/* the direct path's high-frequency loss down the voice's chain, in 1/100 dB */
+static float hf_loss(const Voice *v)
+{
+    float mb = 0;
+    int depth;
+    for (depth = 0; v && depth < 5; depth++, v = v->out ? voice(v->out) : NULL) mb += v->direct_hf;
+    return mb;
+}
+
+/* SetMixBinHeadroom: each mix bin's headroom, n steps of 6 dB (DSHEADROOM,
+ * 0..7, default 1) taken off what reaches the speakers */
+static float g_bin_headroom[32] = {
+    0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f,
+    0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+
+/* Mix bins folded to stereo: each side takes its loudest bin (front, back and
+ * the 3D front/back bins), the centre counts 0.707 and LFE 0.5 on both; I3DL2
+ * and effect sends (10 and up) are dropped. Taking the loudest bin, not the
+ * sum, keeps a submix that feeds several bins of one side at unity. */
+static void gain_bins(const Voice *v, float *l, float *r)
+{
+    static const float side[10][2] = {{1, 0}, {0, 1}, {0.707f, 0.707f}, {0.5f, 0.5f}, {1, 0}, {0, 1},
+                                      {1, 0}, {0, 1}, {1, 0}, {0, 1}};
+    int i;
+    if (!v->nbins) {
+        *l = v->out ? 1 : g_bin_headroom[0];
+        *r = v->out ? 1 : g_bin_headroom[1];
+        return;
+    }
+    *l = *r = 0;
+    for (i = 0; i < v->nbins; i++)
+        if (v->bin[i] < 10) {
+            float h = v->out ? 1 : g_bin_headroom[v->bin[i]];
+            float gl = side[v->bin[i]][0] * v->bin_volume[i] * h, gr = side[v->bin[i]][1] * v->bin_volume[i] * h;
+            *l = gl > *l ? gl : *l;
+            *r = gr > *r ? gr : *r;
+        }
+}
+
+/* left and right gain: the voice's volume, mix bins and 3D placement, times
+ * those of the mixin buffers it feeds */
+static void gain(const Voice *v, float *l, float *r)
+{
+    float gl, gr, bl, br;
+    int depth;
+    *l = *r = 1;
+    for (depth = 0; v && depth < 5; depth++, v = v->out ? voice(v->out) : NULL) {
+        gain3d(v, &gl, &gr);
+        gain_bins(v, &bl, &br);
+        /* with voice data the I3DL2 direct level is in vd_gain */
+        *l *= v->volume * v->headroom * (v->vd ? 1 : v->direct) * gl * bl;
+        *r *= v->volume * v->headroom * (v->vd ? 1 : v->direct) * gr * br;
+    }
+}
+
+/* DSMIXBINS: dwMixBinCount, lpMixBinVolumePairs -> {dwMixBin, lVolume (1/100
+ * dB)}. replace: SetMixBins (the list itself), else SetMixBinVolumes (only the
+ * volumes of bins already listed) */
+static void set_mixbins(Voice *v, uint32_t mb, int replace)
+{
+    uint32_t n = mb ? MEM32(mb) : 0, pairs = mb ? MEM32(mb + 4) : 0, i;
+    if (!v || !mb) return;
+    if (replace) v->nbins = 0;
+    for (i = 0; i < n && i < 8; i++) {
+        uint32_t bin = MEM32(pairs + 8 * i);
+        float vol = powf(10, (int32_t)MEM32(pairs + 8 * i + 4) / 2000.0f);
+        int k;
+        for (k = 0; k < v->nbins && v->bin[k] != bin; k++) {}
+        if (k == v->nbins && (!replace || k == 8)) continue;
+        if (k == v->nbins) v->bin[v->nbins++] = bin;
+        v->bin_volume[k] = vol;
+    }
+    if (dslog() > 1) {
+        fprintf(stderr, "[DSOUND] %s %08X:", replace ? "SetMixBins" : "SetMixBinVolumes", v->obj);
+        for (i = 0; i < n && i < 8; i++)
+            fprintf(stderr, " bin %u vol %d", MEM32(pairs + 8 * i), (int32_t)MEM32(pairs + 8 * i + 4));
+        fprintf(stderr, "\n");
+    }
+}
+
+static double step(const Voice *v) { return (double)(v->freq ? v->freq : v->rate) / AUDIO_RATE * doppler(v); }
+
+typedef struct {
+    float g[2], send;
+} Gains;
+
+/* the reverb send: volumes and distance down the chain, times the room level
+ * where one is set (else none) */
+static float send_gain(const Voice *v)
+{
+    float g = 1;
+    int any = 0, depth;
+    for (depth = 0; v && depth < 5; depth++, v = v->out ? voice(v->out) : NULL) {
+        g *= v->volume * v->headroom;
+        if (v->vd) {
+            g *= v->vd_room, any = 1;
+            continue;
+        }
+        if (v->is3d && v->mode3d != 2)
+            g *= dist3d(v, sqrtf(v->pos3d[0] * v->pos3d[0] + v->pos3d[1] * v->pos3d[1] + v->pos3d[2] * v->pos3d[2]));
+        if (v->room >= 0) g *= v->room, any = 1;
+    }
+    return any ? g : 0;
+}
+
+static void gains(const Voice *v, Gains *G)
+{
+    gain(v, &G->g[0], &G->g[1]);
+    G->send = fx_enabled() ? send_gain(v) : 0;
+}
+
+/* one interpolated frame into the output: through the direct path's high
+ * shelf (gain g, 1: none), then the gains, and into the reverb sends */
+static float svf_lp(float *st, float f, float q, float in)
+{ /* st: band, low */
+    float h = in - st[1] - q * st[0];
+    st[0] += f * h;
+    st[1] += f * st[0];
+    if (st[0] < 1e-20f && st[0] > -1e-20f) st[0] = 0;
+    if (st[1] < 1e-20f && st[1] > -1e-20f) st[1] = 0;
+    return st[1];
+}
+
+static float peq_run(Voice *v, float x)
+{ /* a trapezoidal state-variable band, normalised to unity at its centre */
+    float v3 = x - v->peq_s[1];
+    float v1 = v->peq_a1 * v->peq_s[0] + v->peq_a2 * v3;
+    float v2 = v->peq_s[1] + v->peq_a2 * v->peq_s[0] + v->peq_a3 * v3;
+    v->peq_s[0] = 2 * v1 - v->peq_s[0];
+    v->peq_s[1] = 2 * v2 - v->peq_s[1];
+    if (v->peq_s[0] < 1e-20f && v->peq_s[0] > -1e-20f) v->peq_s[0] = 0;
+    if (v->peq_s[1] < 1e-20f && v->peq_s[1] > -1e-20f) v->peq_s[1] = 0;
+    return x + v->peq_gk * v1;
+}
+
+static void emit(Voice *v, float *out, float l, float r, const Gains *G, float g, float *send)
+{
+    if (v->lpf) {
+        l = svf_lp(v->lp_s[0], v->lp_f[0], v->lp_q[0], l);
+        r = v->channels == 1 ? l : svf_lp(v->lp_s[1], v->lp_f[1], v->lp_q[1], r);
+    }
+    if (v->peq) l = r = peq_run(v, l);
+    if (g < 1) {
+        float yl = SHELF_B * (l + v->px[0]) + SHELF_C * v->lp[0], yr = SHELF_B * (r + v->px[1]) + SHELF_C * v->lp[1];
+        v->px[0] = l, v->px[1] = r, v->lp[0] = yl, v->lp[1] = yr;
+        l = yl + g * (l - yl);
+        r = yr + g * (r - yr);
+    }
+    out[0] += G->g[0] * l;
+    out[1] += G->g[1] * r;
+    v->energy += (G->g[0] * l) * (G->g[0] * l) + (G->g[1] * r) * (G->g[1] * r);
+    if (send) send[0] += G->send * l, send[1] += G->send * r;
+}
+
+/* Enhanced resampling: the source frames this stretch reads, gathered once in
+ * play order (past a loop's end its start again, past the sound's end
+ * silence), then each output frame from FX_TAPS of them */
+static void mix_buffer_hq(Voice *v, float *out, uint32_t frames, const Gains *G, float a, float *send,
+                          uint32_t data, uint32_t end, uint32_t lstart, uint32_t lend)
+{
+    static float src[2 * 4200];
+    double dt = step(v);
+    int cut = fx_cut(dt);
+    uint32_t done;
+    for (done = 0; done < frames;) {
+        uint32_t stop = v->looping ? lend : end, chunk = frames - done < 256 ? frames - done : 256, i;
+        long base, count_, k;
+        if (v->pos >= stop) {
+            if (!v->looping) {
+                v->playing = 0;
+                v->pos = 0;
+                return;
+            }
+            v->pos = lstart + fmod(v->pos - lstart, lend - lstart);
+        }
+        base = (long)v->pos - (FX_TAPS / 2 - 1), count_ = (long)(v->pos + chunk * dt) - base + FX_TAPS + 1;
+        if (count_ > 4200) count_ = 4200; /* dt < 16: 256 * 16 + 10 fits */
+        for (k = 0; k < count_; k++) {
+            long idx = base + k;
+            if (v->looping && idx >= (long)lend) idx = lstart + (idx - lstart) % (lend - lstart);
+            if (idx < 0 || (!v->looping && idx >= (long)end)) src[2 * k] = src[2 * k + 1] = 0;
+            else fetch(v, data, (uint32_t)idx, &src[2 * k], &src[2 * k + 1]);
+        }
+        for (i = 0; i < chunk; i++, done++) {
+            long n;
+            const float *h, *s;
+            float l = 0, r = 0;
+            int t;
+            if (!v->looping && v->pos >= end) {
+                v->playing = 0;
+                v->pos = 0;
+                return;
+            }
+            n = (long)v->pos;
+            h = fx_taps(cut, v->pos - n), s = src + 2 * (n - (FX_TAPS / 2 - 1) - base);
+            for (t = 0; t < FX_TAPS; t++) l += h[t] * s[2 * t], r += h[t] * s[2 * t + 1];
+            emit(v, out + (size_t)2 * done, l, r, G, a, send ? send + 2 * done : NULL);
+            v->pos += dt;
+        }
+    }
+}
+
+/* The play region is the sound: positions and loop offsets count from its
+ * start, which is also where its ADPCM blocks begin (XACT plays wave-bank
+ * entries as regions of the whole bank). */
+static void mix_buffer(Voice *v, float *out, uint32_t frames, float *send)
+{
+    uint32_t data = MEM32(v->obj + O_DATA), size = MEM32(v->obj + O_SIZE), skip = v->region_start < size ? v->region_start : 0;
+    uint32_t avail = size - skip, end = to_frames(v, v->region_len && v->region_len < avail ? v->region_len : avail);
+    uint32_t start = 0, lstart, lend, i;
+    double dt;
+    float a;
+    Gains G;
+    if (!data || !end) { /* mixin buffers carry no data of their own */
+        v->playing = 0;
+        return;
+    }
+    data += skip;
+    lstart = v->loop_len ? to_frames(v, v->loop_start) : start;
+    lend = v->loop_len ? lstart + to_frames(v, v->loop_len) : end;
+    if (lend > end || lstart >= lend) lstart = start, lend = end;
+    dt = step(v);
+    a = hf_gain(hf_loss(v));
+    gains(v, &G);
+    if (fx_enabled() && dt < 16) {
+        mix_buffer_hq(v, out, frames, &G, a, send, data, end, lstart, lend);
+        return;
+    }
+    for (i = 0; i < frames; i++) {
+        uint32_t stop = v->looping ? lend : end, n, n1;
+        float f, l0, r0, l1, r1;
+        if (v->pos >= stop) {
+            if (!v->looping) {
+                v->playing = 0;
+                v->pos = start;
+                return;
+            }
+            v->pos = lstart + fmod(v->pos - lstart, lend - lstart);
+        }
+        n = (uint32_t)v->pos, n1 = n + 1 < stop ? n + 1 : v->looping ? lstart : n;
+        f = (float)(v->pos - n);
+        fetch(v, data, n, &l0, &r0);
+        fetch(v, data, n1, &l1, &r1);
+        emit(v, out + 2 * i, l0 + (l1 - l0) * f, r0 + (r1 - r0) * f, &G, a, send ? send + 2 * i : NULL);
+        v->pos += dt;
+    }
+}
+
+/* ---------------- stream packets ---------------- */
+
+/* XMEDIAPACKET: pvBuffer, dwMaxSize, pdwCompletedSize, pdwStatus,
+ * hCompletionEvent, prtTimestamp, pContext. Process copies it: callers may
+ * pass one on their stack, only the buffer and the pointed-to fields persist. */
+enum { P_DATA = 0, P_SIZE, P_COMPLETED, P_STATUS, P_EVENT, P_CONTEXT = 6 };
+#define MAX_PENDING 1024
+static struct {
+    uint32_t stream, pkt[7];
+    int played; /* the mixer is done with it; DirectSoundDoWork completes it */
+} g_pending[MAX_PENDING]; /* in submission order: a stream's packets play and complete in order */
+static int g_npending;
+
+static int next_packet(uint32_t stream, int from)
+{
+    int i;
+    for (i = from; i < g_npending; i++)
+        if (g_pending[i].stream == stream && !g_pending[i].played) return i;
+    return -1;
+}
+
+static void mix_stream(Voice *v, float *out, uint32_t frames, float *send)
+{
+    double dt = step(v);
+    float a = hf_gain(hf_loss(v));
+    Gains G;
+    int head;
+    uint32_t i;
+    gains(v, &G);
+    head = next_packet(v->obj, 0);
+    for (i = 0; i < frames && head >= 0;) {
+        uint32_t data = g_pending[head].pkt[P_DATA], len = to_frames(v, g_pending[head].pkt[P_SIZE]), n, n1;
+        float f, l0, r0, l1, r1;
+        if (v->pos >= len) {
+            g_pending[head].played = 1;
+            v->pos -= len;
+            head = next_packet(v->obj, head + 1);
+            continue;
+        }
+        n = (uint32_t)v->pos, n1 = n + 1 < len ? n + 1 : n;
+        f = (float)(v->pos - n);
+        fetch(v, data, n, &l0, &r0);
+        fetch(v, data, n1, &l1, &r1);
+        emit(v, out + 2 * i, l0 + (l1 - l0) * f, r0 + (r1 - r0) * f, &G, a, send ? send + 2 * i : NULL);
+        v->pos += dt;
+        i++;
+    }
+    if (head < 0) v->pos = 0; /* starved: the next packet starts from its beginning */
+}
+
+static volatile long g_filter_hist[4];
+static volatile long g_q_hist[4]; /* DLS2 high words: 0, below the clamp, up to 0x8000, above */
+static volatile long g_hf_hist[5]; /* SetI3DL2Source high-frequency loss: >-100, ..-1000, ..-3000, ..-6000, below (1/100 dB) */
+static void voices_report(uint32_t frames)
+{
+    static uint32_t next, mixed;
+    int top[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, i, k;
+    mixed += frames;
+    if (dslog() < 1 || now_ms() < next) return;
+    next = now_ms() + 10000;
+    for (i = 0; i < MAX_VOICES; i++)
+        for (k = 0; k < 8; k++)
+            if (g_voices[i].obj && g_voices[i].energy > 0 && (top[k] < 0 || g_voices[i].energy > g_voices[top[k]].energy)) {
+                memmove(top + k + 1, top + k, (7 - k) * sizeof top[0]);
+                top[k] = i;
+                break;
+            }
+    for (k = 0; k < 8 && top[k] >= 0; k++) {
+        Voice *v = &g_voices[top[k]];
+        float gl, gr;
+        gain(v, &gl, &gr);
+        fprintf(stderr, "[DSOUND] voice %08X rms %.3f %s tag %X ch %u rate %u freq %u loop %d vol %.3f gain %.3f/%.3f"
+                        " bins %d 3d %d out %08X\n",
+                v->obj, sqrtf(v->energy / (mixed ? mixed : 1)), v->kind == K_STREAM ? "stream" : "buffer", v->tag,
+                v->channels, v->rate, v->freq, v->looping, v->volume, gl, gr, v->nbins, v->is3d, v->out);
+        if (dslog() > 0) { /* the chain: each level's own factors */
+            const Voice *c = v;
+            int depth;
+            for (depth = 0; c && depth < 5; depth++, c = c->out ? voice(c->out) : NULL) {
+                float a3l, a3r, bl, br;
+                gain3d(c, &a3l, &a3r);
+                gain_bins(c, &bl, &br);
+                fprintf(stderr, "[DSOUND]   %d %08X vol %.3f head %.3f direct %.3f hf %.0f room %.3f 3d %.3f/%.3f bins %.3f/%.3f n%d step %.3f"
+                                " lpf %d f %.3f q %.3f peq %d gk %.2f",
+                        depth, c->obj, c->volume, c->headroom, c->direct, (double)c->direct_hf, c->room, a3l, a3r, bl, br,
+                        c->nbins, step(c), c->lpf, (double)c->lp_f[0], (double)c->lp_q[0], c->peq, (double)c->peq_gk);
+                if (c->vd)
+                    fprintf(stderr, " | vd dist %d cone %d front %d rear %d direct %d room %d pitch %d ang %.1f %.1f",
+                            c->vdraw[1], c->vdraw[2], c->vdraw[3], c->vdraw[4], c->vdraw[7], c->vdraw[8], c->vdraw[9],
+                            (double)*(const float *)&c->vdraw[10], (double)*(const float *)&c->vdraw[11]);
+                if (c->is3d)
+                    fprintf(stderr, " | pos %.1f %.1f %.1f min %.1f max %.1f", (double)c->pos3d[0], (double)c->pos3d[1],
+                            (double)c->pos3d[2], (double)c->min_dist, (double)c->max_dist);
+                fprintf(stderr, "\n");
+            }
+        }
+    }
+    {
+        int nvd = 0, n3d = 0;
+        for (i = 0; i < MAX_VOICES; i++) nvd += g_voices[i].obj && g_voices[i].vd, n3d += g_voices[i].obj && g_voices[i].is3d;
+        fprintf(stderr, "[DSOUND] voices with voice data %d, with a 3D position %d; I3DL2 HF loss set >-1 dB %ld, -1..-10 %ld,"
+                        " -10..-30 %ld, -30..-60 %ld, below %ld\n", nvd, n3d, g_hf_hist[0], g_hf_hist[1], g_hf_hist[2],
+                g_hf_hist[3], g_hf_hist[4]);
+        memset((void *)g_hf_hist, 0, sizeof g_hf_hist);
+        fprintf(stderr, "[DSOUND] SetFilter by mode: bypass %ld DLS2 %ld PEQ %ld multi %ld\n", g_filter_hist[0], g_filter_hist[1],
+                g_filter_hist[2], g_filter_hist[3]);
+        memset((void *)g_filter_hist, 0, sizeof g_filter_hist);
+        fprintf(stderr, "[DSOUND] DLS2 resonance words: 0 %ld, 1..0A29 %ld, 0A2A..7FFF %ld, 8000.. %ld\n", g_q_hist[0], g_q_hist[1],
+                g_q_hist[2], g_q_hist[3]);
+        memset((void *)g_q_hist, 0, sizeof g_q_hist);
+    }
+    for (i = 0; i < MAX_VOICES; i++) g_voices[i].energy = 0;
+    mixed = 0;
+}
+
+/* frames of interleaved stereo floats */
+static void mix_part(float *out, uint32_t frames)
+{
+    static float sends[2 * 4096];
+    int fx = fx_enabled(), i;
+    uint32_t k;
+    memset(out, 0, (size_t)frames * 2 * sizeof *out);
+    if (fx) memset(sends, 0, frames * 2 * sizeof *sends);
+    LOCK();
+    for (i = 0; i < MAX_VOICES; i++) {
+        Voice *v = &g_voices[i];
+        if (!v->obj || v->paused) continue;
+        if (v->kind == K_STREAM) mix_stream(v, out, frames, fx ? sends : NULL);
+        else if (v->playing) mix_buffer(v, out, frames, fx ? sends : NULL);
+    }
+    voices_report(frames);
+    UNLOCK();
+    if (fx) fx_process(out, sends, frames);
+    /* limiter: a stereo-linked gain that drops at once to keep a peak at
+     * -1 dB and recovers over ~150 ms, so loud passages are turned down
+     * rather than bent (a fixed curve from 0.6 up distorted every loud
+     * sample: grit and crackle); a soft knee from 0.95 only catches what
+     * remains */
+    {
+        static float lim = 1;
+        const float rel = 1.0f - expf(-1.0f / (0.150f * AUDIO_RATE));
+        for (k = 0; k < frames * 2; k += 2) {
+            float a = fmaxf(fabsf(out[k]), fabsf(out[k + 1]));
+            float want = a * lim > 0.891f ? 0.891f / a : 1.0f;
+            int c;
+            if (want < lim) lim = want;
+            else lim += (fminf(want, 1.0f) - lim) * rel;
+            for (c = 0; c < 2; c++) {
+                float y = out[k + c] * lim, b = fabsf(y);
+                if (b > 0.95f) y = copysignf(0.95f + 0.05f * tanhf((b - 0.95f) / 0.05f), y);
+                out[k + c] = y;
+            }
+        }
+    }
+}
+
+/* ---------------- output ---------------- */
+
+#define PERIOD 256 /* frames mixed at a time (5.3 ms) */
+
+static DWORD WINAPI out_thread(void *arg)
+{
+    static float mixbuf[2 * PERIOD];
+    static int16_t pcm[2 * PERIOD];
+    int have_dev, low = 0, high = 0, i;
+    LARGE_INTEGER f, t0, t;
+    uint64_t done = 0;
+    (void)arg;
+#ifdef _WIN32
+    SetThreadDescription(GetCurrentThread(), L"dsound-mixer");
+#endif
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    have_dev = xa2_init();
+    if (have_dev) xa2_pacing_marks(xa2_get_buffer_size(), xa2_get_buffer_count(), PERIOD, &low, &high);
+    fprintf(stderr, "[DSOUND] mixer up: %s, %d..%d frames queued, enhanced audio %s\n",
+            have_dev ? XA2_BACKEND_NAME : "no device (timer)", low, high, g_fx_on ? "on" : "off");
+    {
+        const char *wav = getenv("RECOMP_AUDIO_WAV"), *secs = getenv("RECOMP_AUDIO_WAV_SECS");
+        if (wav && *wav) apu_wav_open(wav, secs ? atof(secs) : 0.0);
+    }
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    for (;;) {
+        if (have_dev) {
+            if (xa2_queued_samples() >= high) {
+                Sleep(1);
+                continue;
+            }
+        } else { /* without a device keep real time, so streams still complete at playback pace */
+            QueryPerformanceCounter(&t);
+            if ((uint64_t)((t.QuadPart - t0.QuadPart) * AUDIO_RATE / f.QuadPart) < done + PERIOD) {
+                Sleep(1);
+                continue;
+            }
+        }
+        mix_part(mixbuf, PERIOD);
+        for (i = 0; i < 2 * PERIOD; i++) {
+            float x = mixbuf[i] * 32767.0f;
+            pcm[i] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : x);
+        }
+        if (apu_wav_is_open()) apu_wav_write(pcm, PERIOD);
+        if (have_dev) xa2_submit_samples(pcm, PERIOD);
+        done += PERIOD;
+    }
+}
+
+/* ---------------- objects ---------------- */
+
+static void voice_init(Voice *v, uint32_t obj, int kind)
+{
+    memset(v, 0, sizeof *v);
+    v->obj = obj;
+    v->kind = kind;
+    v->volume = v->direct = v->doppler = v->cone_outside = v->headroom = 1;
+    v->room = -1;
+    v->min_dist = 1, v->max_dist = 1e9f;
+    v->cone_in = v->cone_out = 360;
+    v->tag = 1, v->channels = 2, v->align = 4, v->bits = 16, v->rate = AUDIO_RATE;
+}
+
+static void mixer_selftest(void)
+{
+    /* header sample 1000 at step index 0, then nibbles 0 add 7 >> 3 = 0;
+     * nibble 7 (the third) adds 0 + 7 + 3 + 1 and moves to index 8 (step 16),
+     * where nibble 0 adds 2 */
+    static const uint8_t block[36] = {0xE8, 0x03, 0, 0, 0x00, 0x07};
+    int16_t pcm[ADPCM_FRAMES];
+    static Voice v, w;
+    float l, r, l2, r2, l3, r3;
+    adpcm_block(block, 1, pcm);
+    /* 3D: twice the minimum distance straight ahead is half as loud on both
+     * sides; hard right is right only; a one-point curve halfway is half */
+    voice_init(&v, 0, K_BUFFER);
+    v.is3d = 1, v.max_dist = 100, v.pos3d[2] = 2;
+    gain(&v, &l, &r);
+    v.pos3d[0] = 2, v.pos3d[2] = 0;
+    gain(&v, &l2, &r2);
+    voice_init(&w, 0, K_BUFFER);
+    w.is3d = 1, w.max_dist = 3, w.pos3d[2] = 2, w.ncurve = 1, w.curve[0] = 0;
+    gain(&w, &l3, &r3);
+    /* the gains include the speakers' mix-bin headroom (default 6 dB) */
+    l /= g_bin_headroom[0], r /= g_bin_headroom[1], l2 /= g_bin_headroom[0], r2 /= g_bin_headroom[1];
+    l3 /= g_bin_headroom[0], r3 /= g_bin_headroom[1];
+    /* expectations are for the sqrt 2 pan scale */
+    l *= 1.41421356f / g_pan3d, r *= 1.41421356f / g_pan3d, l2 *= 1.41421356f / g_pan3d, r2 *= 1.41421356f / g_pan3d;
+    l3 *= 1.41421356f / g_pan3d, r3 *= 1.41421356f / g_pan3d;
+    if (pcm[0] != 1000 || pcm[1] != 1000 || pcm[2] != 1000 || pcm[3] != 1011 || pcm[4] != 1013 ||
+        fabsf(l - 0.5f) > 1e-3f || fabsf(r - 0.5f) > 1e-3f || l2 > 1e-3f || fabsf(r2 - 0.70710678f) > 1e-3f ||
+        fabsf(l3 - 0.5f) > 1e-3f)
+        fprintf(stderr, "[DSOUND] mixer self-test FAILED (adpcm %d %d %d %d %d, 3d %g %g %g %g %g)\n", pcm[0], pcm[1],
+                pcm[2], pcm[3], pcm[4], l, r, l2, r2, l3);
+}
+
+static BOOL CALLBACK init_once(PINIT_ONCE once, PVOID p, PVOID *ctx)
+{
+    const char *e = getenv("FZ_DSOUND_FX");
+    (void)once, (void)p, (void)ctx;
+    fx_init();
+    mixer_selftest();
+    g_fx_on = !(e && *e == '0');
+    e = getenv("FZ_DSOUND_PAN3D");
+    if (e && *e == 'b') g_pan3d = 1.41421356f;
+    e = getenv("FZ_DSOUND_TONE");
+    g_tone = e && *e == '1';
+    InitializeCriticalSection(&g_lock);
+    CloseHandle(CreateThread(NULL, 0, out_thread, NULL, 0, NULL));
+    return TRUE;
+}
+static void init(void)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, init_once, NULL, NULL);
+}
+
+static uint32_t new_object(int kind)
+{
+    uint32_t o = guest_alloc(O_BYTES, 16);
+    int i;
+    init();
+    if (!o) return 0;
+    MEM32(o + O_MAGIC) = MAGIC;
+    MEM32(o + O_KIND) = (uint32_t)kind;
+    MEM32(o + O_REFS) = 1;
+    if (kind == K_DEVICE) return o;
+    LOCK();
+    for (i = 0; i < MAX_VOICES; i++)
+        if (!g_voices[i].obj) {
+            voice_init(&g_voices[i], o, kind);
+            MEM32(o + O_VOICE) = (uint32_t)i + 1;
+            break;
+        }
+    UNLOCK();
+    if (!MEM32(o + O_VOICE)) fprintf(stderr, "[DSOUND] out of voices: %08X stays silent\n", o);
+    return o;
+}
+
+static void set_format(uint32_t o, uint32_t wfx)
+{
+    /* WAVEFORMATEX: wFormatTag, nChannels, nSamplesPerSec, nAvgBytesPerSec, nBlockAlign, wBitsPerSample */
+    Voice *v = voice(o);
+    if (!wfx || !v) return;
+    LOCK();
+    v->tag = MEM16(wfx), v->channels = MEM16(wfx + 2), v->rate = MEM32(wfx + 4), v->align = MEM16(wfx + 12),
+    v->bits = MEM16(wfx + 14);
+    v->cache_addr[0] = v->cache_addr[1] = 0;
+    if (v->tag != 1 && v->tag != WAVE_FORMAT_XBOX_ADPCM) v->align = 0; /* unknown: silent */
+    UNLOCK();
+    if (dslog())
+        fprintf(stderr, "[DSOUND] %08X format tag %04X ch %u rate %u bps %u align %u bits %u\n", o, MEM16(wfx),
+                MEM16(wfx + 2), MEM32(wfx + 4), MEM32(wfx + 8), MEM16(wfx + 12), MEM16(wfx + 14));
+}
+
+static void log_args(const char *name, int n, int ptr_words);
+
+/* ---------------- device ---------------- */
+
+static uint32_t g_device;
+
+void dsh_DirectSoundCreate(void)
+{ /* (pGuid, ppDirectSound, pUnkOuter) */
+    if (!g_device) g_device = new_object(K_DEVICE);
+    MEM32(ARG(1)) = g_device;
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSound_Release(void) { ret(1, 1); } /* the device lives for the whole run */
+void dsh_IDirectSound_SynchPlayback(void) { ret(S_OK_, 1); }
+void dsh_IDirectSound_CommitDeferredSettings(void) { ret(S_OK_, 1); }
+void dsh_IDirectSound_SetDopplerFactor(void)
+{
+    log_args("IDirectSound_SetDopplerFactor", 3, 0);
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSound_SetI3DL2Listener(void)
+{ /* (pDS, LPCDSI3DL2LISTENER, dwApply): lRoom, lRoomHF, flRoomRolloffFactor,
+   * flDecayTime, flDecayHFRatio, lReflections, flReflectionsDelay, lReverb, ... */
+    uint32_t q = ARG(1);
+    log_args("IDirectSound_SetI3DL2Listener", 3, 12);
+    if (q) {
+        int32_t room = (int32_t)MEM32(q), reverb = (int32_t)MEM32(q + 28);
+        float t = memf(q + 12), hf = memf(q + 16);
+        reverb_set(&g_rv[0], room, reverb, t, hf);
+        if (dslog())
+            fprintf(stderr, "[DSOUND] I3DL2 listener: room %d reverb %d decay %.2f s hf ratio %.2f -> reverb in %.3f, feedback %.3f..%.3f\n",
+                    room, reverb, (double)t, (double)hf, (double)g_rv[0].in, (double)g_rv[0].comb_fb[0], (double)g_rv[0].comb_fb[7]);
+    }
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSound_SetMixBinHeadroom(void)
+{ /* (pDS, dwMixBin, dwHeadroom) */
+    uint32_t bin = ARG(1), h = ARG(2);
+    if (bin < 32) g_bin_headroom[bin] = 1.0f / (float)(1u << (h > 7 ? 7 : h));
+    if (dslog()) fprintf(stderr, "[DSOUND] SetMixBinHeadroom bin %u headroom %u\n", bin, h);
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSound_SetEffectData(void)
+{ /* (pDS, dwEffectIndex, dwOffset, pvData, dwDataSize, dwFlags): the 2x1
+   * mixers' gains (DSFX_MIXER_2x1_PARAMS.dwGains at 0x20/0x24, 24-bit
+   * fractions) */
+    uint32_t fx = ARG(1), off = ARG(2), p = ARG(3), n = ARG(4);
+    if (fx >= FX_FIRST_MIXER && fx < FX_FIRST_MIXER + 4 && p && n >= 4 && off >= 0x20 && off + n <= 0x28) {
+        uint32_t k;
+        for (k = 0; k < n / 4; k++) {
+            int32_t v = (int32_t)(MEM32(p + k * 4) << 8) >> 8;
+            g_mix[fx - FX_FIRST_MIXER][(off - 0x20) / 4 + k] = (float)v / 8388608.0f;
+        }
+        if (dslog() && InterlockedIncrement(&g_mix_calls) <= 64)
+            fprintf(stderr, "[DSOUND] mixer %u gains A %.3f B %.3f\n", fx, (double)g_mix[fx - FX_FIRST_MIXER][0],
+                    (double)g_mix[fx - FX_FIRST_MIXER][1]);
+    }
+    ret(S_OK_, 6);
+}
+void dsh_IDirectSound_GetEffectData(void)
+{ /* (pDS, dwEffectIndex, dwOffset, lpvData, dwDataSize) */
+    if (ARG(3)) memset(HOSTP(ARG(3)), 0, ARG(4));
+    ret(S_OK_, 5);
+}
+void dsh_IDirectSound_GetOutputLevels(void)
+{ /* (pDS, LPDSOUTPUTLEVELS, bResetPeak) */
+    if (ARG(1)) memset(HOSTP(ARG(1)), 0, 0x90);
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSound_DownloadEffectsImage(void)
+{
+    /* (pDS, lpvImageBuffer, dwImageSize, pImageLoc, ppImageDesc): an image with no effects */
+    static uint32_t desc;
+    if (!desc) desc = guest_alloc(0x1000, 16); /* DSEFFECTIMAGEDESC: dwEffectCount 0, dwTotalScratchSize 0 */
+    if (ARG(4)) MEM32(ARG(4)) = desc;
+    ret(S_OK_, 5);
+}
+void dsh_XAudioSetEffectData(void)
+{ /* (dwEffectIndex, pDesc, pRawDesc): a high-level description; type 12
+   * (DSFX_EFFECT_TYPE_I3DL2REVERB) carries a DSI3DL2LISTENER after the type */
+    uint32_t fx = ARG(0), d = ARG(1);
+    if (d && MEM32(d) == 12 && (fx == FX_REVERB_A || fx == FX_REVERB_A + 1)) {
+        uint32_t q = d + 4;
+        int32_t room = (int32_t)MEM32(q), reverb = (int32_t)MEM32(q + 28);
+        float t = memf(q + 12), hf = memf(q + 16);
+        Reverb *r = &g_rv[fx - FX_REVERB_A];
+        reverb_set(r, room, reverb, t, hf);
+        if (dslog() && InterlockedIncrement(&g_rv_calls[fx - FX_REVERB_A]) <= 16)
+            fprintf(stderr, "[DSOUND] reverb %c: room %d reverb %d decay %.2f s hf ratio %.2f -> in %.3f, feedback %.3f..%.3f\n",
+                    'A' + (int)(fx - FX_REVERB_A), room, reverb, (double)t, (double)hf, (double)r->in,
+                    (double)r->comb_fb[0], (double)r->comb_fb[7]);
+    }
+    ret(S_OK_, 3);
+}
+/* the title's own table fill (0x3F5D8D): the 3D calculator's CHRTFSource
+ * functions (distance, cone, front/rear, centre, Doppler ...) go through it;
+ * left empty they are null calls and the voice data is stale stack */
+void dsh_DirectSoundUseFullHRTF(void)
+{
+    guest_call(0x003F5D8Du, 0, NULL);
+    ret(0, 0);
+}
+
+/* ---------------- buffers ---------------- */
+
+/* the default headroom by the creation flags: DSBHEADROOM_DEFAULT_2D (600)
+ * unless the voice is 3D (DSBCAPS_CTRL3D) or a submix destination
+ * (DSBCAPS_MIXIN, FXIN, FXIN2), which default to 0 */
+static void default_headroom(uint32_t o, uint32_t flags)
+{
+    Voice *v = voice(o);
+    if (v) v->headroom = flags & (0x10u | 0x2000u | 0x80000u | 0x100000u) ? 1.0f : powf(10, -600 / 2000.0f);
+    if (v) v->ctrl3d = (flags & 0x10u) != 0; /* DSBCAPS_CTRL3D */
+}
+
+static uint32_t create_buffer(uint32_t desc)
+{
+    /* DSBUFFERDESC: dwSize, dwFlags, dwBufferBytes, lpwfxFormat, lpMixBins, dwInputMixBin */
+    uint32_t o = new_object(K_BUFFER), bytes = desc ? MEM32(desc + 8) : 0;
+    if (!o) return 0;
+    default_headroom(o, desc ? MEM32(desc + 4) : 0);
+    if (bytes) {
+        MEM32(o + O_DATA) = guest_alloc(bytes, 16);
+        MEM32(o + O_SIZE) = bytes;
+    }
+    if (dslog() && desc)
+        fprintf(stderr, "[DSOUND] buffer %08X flags %08X bytes %u mixbins %08X\n", o, MEM32(desc + 4), bytes,
+                MEM32(desc + 0x10));
+    if (desc) set_format(o, MEM32(desc + 0xC));
+    LOCK();
+    if (desc) set_mixbins(voice(o), MEM32(desc + 0x10), 1);
+    UNLOCK();
+    return o;
+}
+void dsh_IDirectSound_CreateSoundBuffer(void)
+{ /* (pDS, pdsbd, ppBuffer, pUnkOuter) */
+    MEM32(ARG(2)) = create_buffer(ARG(1));
+    ret(S_OK_, 4);
+}
+void dsh_DirectSoundCreateBuffer(void)
+{ /* (pdsbd, ppBuffer) */
+    MEM32(ARG(1)) = create_buffer(ARG(0));
+    ret(S_OK_, 2);
+}
+
+static void play(uint32_t o, uint32_t flags)
+{
+    Voice *v = voice(o);
+    count("Play");
+    if (dslog() > 1)
+        fprintf(stderr, "[DSOUND] play %08X flags %X data %08X size %u\n", o, flags, o ? MEM32(o + O_DATA) : 0,
+                o ? MEM32(o + O_SIZE) : 0);
+    if (!v) return;
+    LOCK();
+    v->playing = 1; /* from where it stopped: a finished one-shot is back at its start */
+    v->looping = flags & DSBPLAY_LOOPING;
+    UNLOCK();
+}
+static void stop(uint32_t o, uint32_t flags)
+{
+    Voice *v = voice(o);
+    if (!v) return;
+    LOCK();
+    if (flags & 2) v->looping = 0; /* DSBSTOPEX_RELEASEWAVEFORM: play on to the end */
+    else v->playing = 0;
+    UNLOCK();
+}
+
+void dsh_IDirectSoundBuffer_Play(void) { play(ARG(0), ARG(3)); ret(S_OK_, 4); }   /* (buf, r1, r2, dwFlags) */
+void dsh_IDirectSoundBuffer_PlayEx(void) { play(ARG(0), ARG(3)); ret(S_OK_, 4); } /* (buf, REFERENCE_TIME, dwFlags) */
+void dsh_IDirectSoundBuffer_Stop(void) { stop(ARG(0), 0); ret(S_OK_, 1); }
+void dsh_IDirectSoundBuffer_StopEx(void) { stop(ARG(0), ARG(3)); ret(S_OK_, 4); } /* (buf, REFERENCE_TIME, dwFlags) */
+void dsh_IDirectSoundBuffer_GetStatus(void)
+{ /* (buf, pdwStatus) */
+    Voice *v = voice(ARG(0));
+    uint32_t st;
+    LOCK();
+    st = v && v->playing ? DSBSTATUS_PLAYING | (v->looping ? DSBSTATUS_LOOPING : 0) : 0;
+    UNLOCK();
+    MEM32(ARG(1)) = st;
+    ret(S_OK_, 2);
+}
+void dsh_IDirectSoundBuffer_GetCurrentPosition(void)
+{ /* (buf, pdwPlay, pdwWrite) */
+    Voice *v = voice(ARG(0));
+    uint32_t pos;
+    LOCK();
+    pos = v ? to_bytes(v, (uint32_t)v->pos) : 0;
+    UNLOCK();
+    if (ARG(1)) MEM32(ARG(1)) = pos;
+    if (ARG(2)) MEM32(ARG(2)) = pos;
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSoundBuffer_SetCurrentPosition(void)
+{ /* (buf, dwPlayCursor) */
+    Voice *v = voice(ARG(0));
+    LOCK();
+    if (v) v->pos = to_frames(v, ARG(1));
+    UNLOCK();
+    ret(S_OK_, 2);
+}
+void dsh_IDirectSoundBuffer_SetBufferData(void)
+{ /* (buf, pvBufferData, dwBufferBytes) */
+    Voice *v = voice(ARG(0));
+    count("SetBufferData");
+    LOCK();
+    MEM32(ARG(0) + O_DATA) = ARG(1);
+    MEM32(ARG(0) + O_SIZE) = ARG(2);
+    if (v) v->pos = 0, v->cache_addr[0] = v->cache_addr[1] = 0;
+    UNLOCK();
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSoundBuffer_SetFormat(void) { set_format(ARG(0), ARG(1)); ret(S_OK_, 2); }
+void dsh_IDirectSoundBuffer_Lock(void)
+{
+    /* (buf, dwOffset, dwBytes, ppvAudioPtr1, pdwAudioBytes1, ppvAudioPtr2, pdwAudioBytes2, dwFlags) */
+    uint32_t o = ARG(0), size = MEM32(o + O_SIZE), off = size ? ARG(1) % size : 0, want = ARG(2), first;
+    if (ARG(7) & 2 /* DSBLOCK_ENTIREBUFFER */) off = 0, want = size;
+    first = want <= size - off ? want : size - off;
+    MEM32(ARG(3)) = MEM32(o + O_DATA) + off;
+    MEM32(ARG(4)) = first;
+    if (ARG(5)) MEM32(ARG(5)) = first < want ? MEM32(o + O_DATA) : 0;
+    if (ARG(6)) MEM32(ARG(6)) = want - first;
+    ret(S_OK_, 8);
+}
+void dsh_IDirectSoundBuffer_Unlock(void) { ret(S_OK_, 5); }
+void dsh_IDirectSoundBuffer_Release(void)
+{
+    uint32_t o = ARG(0), refs = MEM32(o + O_REFS) ? --MEM32(o + O_REFS) : 0; /* guest memory is not reclaimed */
+    Voice *v = voice(o);
+    if (!refs && v) {
+        LOCK();
+        v->obj = 0;
+        UNLOCK();
+    }
+    ret(refs, 1);
+}
+void dsh_IDirectSoundBuffer_GetVoiceProperties(void)
+{
+    if (ARG(1)) memset(HOSTP(ARG(1)), 0, 0x40);
+    ret(S_OK_, 2);
+}
+
+/* (obj, value) setters of mixer state, for buffers and streams alike */
+#define SETTER(name, field_update)                                                              \
+    void dsh_##name(void)                                                                       \
+    {                                                                                           \
+        Voice *v = voice(ARG(0));                                                               \
+        uint32_t a = ARG(1);                                                                    \
+        count(#name);                                                                           \
+        if (dslog() > 2) fprintf(stderr, "[DSOUND] %s %08X %d\n", #name, ARG(0), (int32_t)a); \
+        if (v) {                                                                                \
+            LOCK();                                                                             \
+            field_update;                                                                       \
+            UNLOCK();                                                                           \
+        }                                                                                       \
+        ret(S_OK_, 2);                                                                          \
+    }
+/* volume in 1/100 dB; pitch in 1/4096 octave from 48 kHz; frequency in Hz (0: the format's) */
+SETTER(IDirectSoundBuffer_SetVolume, v->volume = powf(10, (int32_t)a / 2000.0f))
+SETTER(IDirectSoundStream_SetVolume, v->volume = powf(10, (int32_t)a / 2000.0f))
+SETTER(IDirectSoundBuffer_SetPitch, v->freq = (uint32_t)(AUDIO_RATE * pow(2, (int32_t)a / 4096.0)))
+SETTER(IDirectSoundStream_SetPitch, v->freq = (uint32_t)(AUDIO_RATE * pow(2, (int32_t)a / 4096.0)))
+SETTER(IDirectSoundBuffer_SetFrequency, v->freq = a)
+SETTER(IDirectSoundBuffer_SetOutputBuffer, v->out = a)
+SETTER(IDirectSoundStream_SetOutputBuffer, v->out = a)
+SETTER(IDirectSoundStream_Pause, v->paused = a & 1) /* DSSTREAMPAUSE_PAUSE */
+/* headroom in 1/100 dB (DSBHEADROOM, 0..10000) */
+SETTER(IDirectSoundBuffer_SetHeadroom, v->headroom = powf(10, -(float)(a > 10000 ? 10000 : a) / 2000.0f))
+SETTER(IDirectSoundStream_SetHeadroom, v->headroom = powf(10, -(float)(a > 10000 ? 10000 : a) / 2000.0f))
+
+void dsh_IDirectSoundBuffer_SetLoopRegion(void)
+{ /* (buf, dwLoopStart, dwLoopLength) */
+    Voice *v = voice(ARG(0));
+    count("SetLoopRegion");
+    LOCK();
+    if (v) v->loop_start = ARG(1), v->loop_len = ARG(2);
+    UNLOCK();
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSoundBuffer_SetPlayRegion(void)
+{ /* (buf, dwPlayStart, dwPlayLength) */
+    Voice *v = voice(ARG(0));
+    count("SetPlayRegion");
+    LOCK();
+    if (v) v->region_start = ARG(1), v->region_len = ARG(2), v->pos = 0; /* positions are within the region */
+    UNLOCK();
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSoundStream_SetFormat(void) { set_format(ARG(0), ARG(1)); ret(S_OK_, 2); }
+
+/* 3D source state, applied at once (DS3D_DEFERRED is treated as immediate) */
+static int log3d(const char *name)
+{
+    static struct {
+        const char *name;
+        int n;
+    } seen[32];
+    int i;
+    for (i = 0; i < 32 && seen[i].name && seen[i].name != name; i++) {}
+    if (i == 32) return 0;
+    seen[i].name = name;
+    count(name);
+    return dslog() && seen[i].n++ < 200;
+}
+/* setters not modelled: FZ_DSOUND_LOG shows their first calls' arguments, or
+ * the struct ARG(1) points to (ptr_words) */
+static void log_args(const char *name, int n, int ptr_words)
+{
+    int i;
+    if (!log3d(name)) return;
+    fprintf(stderr, "[DSOUND] %s %08X:", name, ARG(0));
+    for (i = 0; ptr_words && i < ptr_words; i++) fprintf(stderr, " %08X", ARG(1) ? MEM32(ARG(1) + 4u * (uint32_t)i) : 0);
+    for (i = 1; !ptr_words && i < n; i++) fprintf(stderr, " %08X", ARG(i));
+    fprintf(stderr, "\n");
+}
+#define LOGGED(name, n, ptr_words)       \
+    void dsh_##name(void)                \
+    {                                    \
+        log_args(#name, n, ptr_words);   \
+        ret(S_OK_, n);                   \
+    }
+void dsh_IDirectSoundBuffer_SetPosition(void)
+{ /* (buf, x, y, z, dwApply) */
+    Voice *v = voice(ARG(0));
+    count("SetPosition");
+    LOCK();
+    if (v) v->is3d = 1, v->pos3d[0] = argf(1), v->pos3d[1] = argf(2), v->pos3d[2] = argf(3);
+    UNLOCK();
+    ret(S_OK_, 5);
+}
+void dsh_IDirectSoundBuffer_SetMode(void)
+{ /* (buf, dwMode, dwApply) */
+    Voice *v = voice(ARG(0));
+    LOCK();
+    if (v) v->mode3d = (int)ARG(1);
+    UNLOCK();
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSoundBuffer_SetMinDistance(void)
+{ /* (buf, flMinDistance, dwApply) */
+    Voice *v = voice(ARG(0));
+    LOCK();
+    if (v) v->min_dist = argf(1);
+    UNLOCK();
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSoundBuffer_SetMaxDistance(void)
+{ /* (buf, flMaxDistance, dwApply) */
+    Voice *v = voice(ARG(0));
+    LOCK();
+    if (v) v->max_dist = argf(1);
+    UNLOCK();
+    ret(S_OK_, 3);
+}
+void dsh_IDirectSoundBuffer_SetRolloffCurve(void)
+{ /* (buf, pflPoints, dwPointCount, dwApply) */
+    Voice *v = voice(ARG(0));
+    uint32_t n = ARG(2) < 32 ? ARG(2) : 32, i;
+    LOCK();
+    if (v) {
+        v->ncurve = ARG(1) ? (int)n : 0;
+        for (i = 0; i < (uint32_t)v->ncurve; i++) v->curve[i] = memf(ARG(1) + 4 * i);
+    }
+    UNLOCK();
+    ret(S_OK_, 4);
+}
+
+/* setters that only shape sound the mixer does not model */
+#define SILENT(name, n)      \
+    void dsh_##name(void)    \
+    {                        \
+        count(#name);        \
+        ret(S_OK_, n);       \
+    }
+/* (obj, LPCDSMIXBINS), buffers and streams alike */
+#define MIXBINS(name, replace)                       \
+    void dsh_##name(void)                            \
+    {                                                \
+        count(#name);                                \
+        LOCK();                                      \
+        set_mixbins(voice(ARG(0)), ARG(1), replace); \
+        UNLOCK();                                    \
+        ret(S_OK_, 2);                               \
+    }
+MIXBINS(IDirectSoundBuffer_SetMixBins, 1)
+MIXBINS(IDirectSoundBuffer_SetMixBinVolumes_8, 0)
+MIXBINS(IDirectSoundStream_SetMixBins, 1)
+MIXBINS(IDirectSoundStream_SetMixBinVolumes_8, 0)
+/* DSFILTERDESC: dwMode, dwQCoefficient, adwCoefficients[4] (FCA, FCB, ...) */
+static void set_filter(Voice *v, uint32_t d)
+{
+    uint32_t mode = MEM32(d), qc = MEM32(d + 4), fca = MEM32(d + 8), fcb = MEM32(d + 12);
+    int ch;
+    v->lpf = !v->ctrl3d ? (mode & 1) != 0 : mode == 1;
+    if (v->channels == 2) v->lpf = mode == 1;
+    for (ch = 0; ch < 2 && v->lpf; ch++) {
+        uint32_t w = ch && v->channels == 2 ? fcb : fca;
+        float f = powf(2, (float)(int16_t)(w & 0xFFFF) / 4096.0f), q = (float)(w >> 16) / 32768.0f;
+        /* a high word of 0 is no resonance (damping 1): read as damping 0 it
+         * gave every filtered voice the maximum, +22 dB at the cutoff, and
+         * loud highs. FZ_DSOUND_DLS2Q=raw keeps the plain reading */
+        static int raw = -1;
+        if (raw < 0) raw = getenv("FZ_DSOUND_DLS2Q") && getenv("FZ_DSOUND_DLS2Q")[0] == 'r';
+        g_q_hist[(w >> 16) == 0 ? 0 : (w >> 16) < 0x0A2A ? 1 : (w >> 16) < 0x8000 ? 2 : 3]++;
+        if (!raw && (w >> 16) == 0) q = 1;
+        v->lp_f[ch] = f < 0.003906f ? 0.003906f : f > 1 ? 1 : f;
+        v->lp_q[ch] = q < 0.079407f ? 0.079407f : q > 1 ? 1 : q;
+    }
+    if (!v->lpf) memset(v->lp_s, 0, sizeof v->lp_s);
+    v->peq = 0;
+    if (!v->ctrl3d && v->channels == 1 && (mode & 2)) {
+        uint16_t gw = (uint16_t)(fcb >> 16);
+        float gain = gw < 0x8000 ? gw / 16384.0f : (gw >= 0xC000 && gw < 0xE000) ? -(float)(gw - 0xC000) / 8192.0f : 0.0f;
+        if (gain != 0) {
+            float half = 0.5f * powf(2, (float)(int16_t)(fcb & 0xFFFF) / 4096.0f);
+            float w = asinf(half < 0.0001f ? 0.0001f : half > 0.999f ? 0.999f : half), gg = tanf(w < 1.5f ? w : 1.5f);
+            float k = ldexpf(1.0f, (int)(qc & 7));
+            v->peq_a1 = 1 / (1 + gg * (gg + k)), v->peq_a2 = gg * v->peq_a1, v->peq_a3 = gg * v->peq_a2;
+            v->peq_gk = gain * k, v->peq = 1;
+        }
+    }
+    if (!v->peq) v->peq_s[0] = v->peq_s[1] = 0;
+}
+
+void dsh_IDirectSoundBuffer_SetFilter(void)
+{ /* (buf, LPCDSFILTERDESC) */
+    Voice *v = voice(ARG(0));
+    count("IDirectSoundBuffer_SetFilter");
+    log_args("IDirectSoundBuffer_SetFilter", 2, 6);
+    if (v && ARG(1)) {
+        LOCK();
+        set_filter(v, ARG(1));
+        UNLOCK();
+        g_filter_hist[MEM32(ARG(1)) & 3]++;
+    }
+    ret(S_OK_, 2);
+}
+LOGGED(IDirectSoundBuffer_SetEG, 2, 10)    /* DSENVELOPEDESC */
+LOGGED(IDirectSoundBuffer_SetLFO, 2, 6)    /* DSLFODESC */
+/* 3D effect setters: (buf, values..., dwApply), applied at once */
+#define EFFECT(name, n, ptr_words, update)  \
+    void dsh_##name(void)                   \
+    {                                       \
+        Voice *v = voice(ARG(0));           \
+        int i_;                             \
+        log_args(#name, n, ptr_words);      \
+        LOCK();                             \
+        if (v) { update; }                  \
+        UNLOCK();                           \
+        (void)i_;                           \
+        ret(S_OK_, n);                      \
+    }
+EFFECT(IDirectSoundBuffer_SetVelocity, 5, 0, for (i_ = 0; i_ < 3; i_++) v->vel3d[i_] = argf(1 + i_))
+EFFECT(IDirectSoundBuffer_SetDopplerFactor, 3, 0, v->doppler = argf(1))
+EFFECT(IDirectSoundBuffer_SetConeOrientation, 5, 0, for (i_ = 0; i_ < 3; i_++) v->cone_dir[i_] = argf(1 + i_))
+EFFECT(IDirectSoundBuffer_SetConeAngles, 4, 0, v->cone_in = (float)ARG(1); v->cone_out = (float)ARG(2))
+EFFECT(IDirectSoundBuffer_SetConeOutsideVolume, 3, 0, v->cone_outside = powf(10, (int32_t)ARG(1) / 2000.0f))
+/* DSI3DL2BUFFER: lDirect, lDirectHF, lRoom, lRoomHF, flRoomRolloffFactor,
+ * Obstruction {lHFLevel, flLFRatio}, Occlusion {lHFLevel, flLFRatio} (1/100
+ * dB). Obstruction and occlusion take lHFLevel at high frequencies and
+ * lHFLevel * flLFRatio at low ones */
+void dsh_IDirectSoundBuffer_SetI3DL2Source(void)
+{ /* (buf, pds3db, dwApply) */
+    Voice *v = voice(ARG(0));
+    uint32_t p = ARG(1);
+    float obs, obs_lf, occ, occ_lf, lf, room;
+    log_args("IDirectSoundBuffer_SetI3DL2Source", 3, 9);
+    if (!v || !p) {
+        ret(S_OK_, 3);
+        return;
+    }
+    obs = (float)(int32_t)MEM32(p + 20), obs_lf = memf(p + 24), occ = (float)(int32_t)MEM32(p + 28);
+    occ_lf = memf(p + 32), lf = (float)(int32_t)MEM32(p) + obs * obs_lf + occ * occ_lf;
+    LOCK();
+    v->direct = powf(10, lf / 2000);
+    room = (float)(int32_t)MEM32(p + 8) + occ * occ_lf; /* the room path is occluded too, not obstructed */
+    v->room = room <= -10000 ? 0 : powf(10, room / 2000);
+    v->direct_hf = (float)(int32_t)MEM32(p + 4) + obs * (1 - obs_lf) + occ * (1 - occ_lf);
+    UNLOCK();
+    g_hf_hist[v->direct_hf > -100 ? 0 : v->direct_hf > -1000 ? 1 : v->direct_hf > -3000 ? 2 : v->direct_hf > -6000 ? 3 : 4]++;
+    ret(S_OK_, 3);
+}
+SILENT(IDirectSoundBuffer_Use3DVoiceData, 2)
+void dsh_IDirectSoundStream_SetFilter(void)
+{
+    Voice *v = voice(ARG(0));
+    log_args("IDirectSoundStream_SetFilter", 2, 6);
+    if (v && ARG(1)) {
+        LOCK();
+        set_filter(v, ARG(1));
+        UNLOCK();
+    }
+    ret(S_OK_, 2);
+}
+LOGGED(IDirectSoundStream_SetEG, 2, 10)
+LOGGED(IDirectSoundStream_SetLFO, 2, 6)
+SILENT(IDirectSoundStream_Use3DVoiceData, 2)
+
+void dsh_IDirectSoundStream_GetVoiceProperties(void)
+{
+    if (ARG(1)) memset(HOSTP(ARG(1)), 0, 0x40);
+    ret(S_OK_, 2);
+}
+
+/* DS3DCALCVOICEDATA as CDirectSound3DCalculator_GetVoiceData fills it (the
+ * title's own code, decompiled/DSOUND): +0 flags of the fields that changed,
+ * +4 distance volume (flag 1), +8 cone volume (2), +0xC/+0x10 front and rear
+ * volume (4), +0x14/+0x18 centre volumes (8), +0x1C/+0x20 I3DL2 direct and
+ * room levels (0x10; all LONG, 1/100 dB), +0x24 Doppler pitch (0x20; LONG,
+ * 1/4096 octave), +0x28/+0x2C the source's angles (0x40; float),
+ * +0x30/+0x34 the direct and reflected low-pass coefficients (0x80).
+ * CDirectSoundVoice_Set3DVoiceData copies only the flagged fields (and
+ * nothing when the low byte of the flags is 0): the others keep their last
+ * value. The hardware feeds the HRTF filter from the angles; here they pan. */
+static float mb_gain(float mb)
+{
+    float g = powf(10, mb / 2000.0f);
+    return g > 4 ? 4 : g; /* levels are attenuations; a bad one must not blow up the mix */
+}
+
+static void set_voice_data(uint32_t obj, uint32_t p)
+{
+    static int logged;
+    static const struct {
+        int bit, from, n;
+    } field[8] = {{1, 1, 1}, {2, 2, 1}, {4, 3, 2}, {8, 5, 2}, {0x10, 7, 2}, {0x20, 9, 1}, {0x40, 10, 2}, {0x80, 12, 2}};
+    Voice *v = voice(obj);
+    uint32_t flags;
+    int k, i;
+    int32_t *r;
+    float az, gf, gr, pan;
+    if (!v || !p) return;
+    flags = MEM32(p);
+    if (!(flags & 0xFF)) return;
+    LOCK();
+    r = v->vdraw;
+    if (!v->vd) memset(r, 0, sizeof v->vdraw); /* nothing given yet: no attenuation, straight ahead */
+    for (k = 0; k < 8; k++)
+        if (flags & (uint32_t)field[k].bit)
+            for (i = 0; i < field[k].n; i++) r[field[k].from + i] = (int32_t)MEM32(p + 4u * (uint32_t)(field[k].from + i));
+    memcpy(&az, &r[10], 4);
+    if (!(az == az) || az < -10 || az > 10) az = 0; /* not a number of radians */
+    gf = mb_gain((float)r[3]), gr = mb_gain((float)r[4]);
+    pan = sinf(az) * (getenv("FZ_DSOUND_PAN") && *getenv("FZ_DSOUND_PAN") == '-' ? -1.0f : 1.0f);
+    v->vd = 1;
+    /* front and rear both reach the two speakers: their power sum, at most unity */
+    v->vd_gain = mb_gain((float)r[1] + (float)r[2] + (float)r[7]) * fminf(1.0f, sqrtf(gf * gf + gr * gr));
+    v->vd_pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
+    v->vd_room = r[8] <= -10000 ? 0 : mb_gain((float)r[8]);
+    v->vd_pitch = pow(2, (r[9] < -16384 ? -16384 : r[9] > 16384 ? 16384 : r[9]) / 4096.0);
+    UNLOCK();
+    if (dslog() && logged < 400 && (logged++ % 4) == 0) {
+        float el;
+        memcpy(&el, &r[11], 4);
+        fprintf(stderr,
+                "[DSOUND] voice data %08X flags %02X: dist %d cone %d front %d rear %d centre %d/%d direct %d"
+                " room %d pitch %d angles %.3f %.3f -> gain %.3f pan %.2f room %.3f pitch x%.3f\n",
+                obj, flags & 0xFF, r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], (double)az, (double)el,
+                (double)v->vd_gain, (double)v->vd_pan, (double)v->vd_room, v->vd_pitch);
+    }
+}
+
+void dsh_IDirectSoundBuffer_Set3DVoiceData(void)
+{ /* (pBuffer, pVoiceData) */
+    count("Set3DVoiceData");
+    set_voice_data(ARG(0), ARG(1));
+    ret(S_OK_, 2);
+}
+void dsh_IDirectSoundStream_Set3DVoiceData(void)
+{
+    count("Set3DVoiceData");
+    set_voice_data(ARG(0), ARG(1));
+    ret(S_OK_, 2);
+}
+
+
+/* ---------------- streams ---------------- */
+
+/* the title's XAPI SetEvent(HANDLE): handles are the kernel's to resolve */
+#define XAPI_SET_EVENT 0x00264C58u
+
+static void complete(uint32_t stream, const uint32_t *pkt, uint32_t status)
+{
+    if (pkt[P_COMPLETED]) MEM32(pkt[P_COMPLETED]) = status ? 0 : pkt[P_SIZE];
+    if (pkt[P_STATUS]) MEM32(pkt[P_STATUS]) = status;
+    if (pkt[P_EVENT]) guest_call(XAPI_SET_EVENT, 1, &pkt[P_EVENT]); /* the completion event, a handle */
+    if (MEM32(stream + O_DATA)) {                   /* LPFNXMOCALLBACK(pStreamContext, pPacketContext, dwStatus) */
+        uint32_t args[3];
+        args[0] = MEM32(stream + O_SIZE), args[1] = pkt[P_CONTEXT], args[2] = status;
+        guest_call(MEM32(stream + O_DATA), 3, args);
+    }
+}
+
+/* completes a stream's packets (stream 0: every stream's), all of them or
+ * (played) those the mixer has finished; one at a time, with the lock
+ * released, since a callback may queue the next packet */
+static void complete_stream(uint32_t stream, uint32_t status, int played)
+{
+    for (;;) {
+        uint32_t s = 0, p[7];
+        int i;
+        LOCK();
+        for (i = 0; i < g_npending; i++)
+            if ((!stream || g_pending[i].stream == stream) && (!played || g_pending[i].played)) {
+                Voice *v;
+                s = g_pending[i].stream;
+                memcpy(p, g_pending[i].pkt, sizeof p);
+                memmove(&g_pending[i], &g_pending[i + 1], (size_t)(--g_npending - i) * sizeof g_pending[0]);
+                v = voice(s);
+                if (!played && v) v->pos = 0; /* flushed: the next packet plays from its start */
+                break;
+            }
+        UNLOCK();
+        if (!s) return;
+        complete(s, p, status);
+    }
+}
+
+void dsh_DirectSoundDoWork(void)
+{
+    static uint32_t last;
+    init();
+    complete_stream(0, 0, 1); /* XMEDIAPACKET_STATUS_SUCCESS */
+    if (dslog() && now_ms() - last > 10000) {
+        int i;
+        last = now_ms();
+        fprintf(stderr, "[DSOUND] calls:");
+        for (i = 0; i < 64 && g_calls[i].name; i++) fprintf(stderr, " %s %u", g_calls[i].name, g_calls[i].calls);
+        fprintf(stderr, "\n");
+    }
+    ret(0, 0);
+}
+
+/* XMediaObject vtable entries (stdcall, `this` first) */
+static void xmo_AddRef(void) { ret(++MEM32(ARG(0) + O_REFS), 1); }
+static void xmo_Release(void)
+{ /* the last release flushes: the caller frees its packets next */
+    uint32_t s = ARG(0), refs = MEM32(s + O_REFS) ? --MEM32(s + O_REFS) : 0;
+    if (!refs) {
+        Voice *v;
+        complete_stream(s, 0x8000000Bu, 0); /* XMEDIAPACKET_STATUS_FLUSHED */
+        v = voice(s);
+        LOCK();
+        if (v) v->obj = 0;
+        UNLOCK();
+    }
+    ret(refs, 1);
+}
+static void xmo_GetInfo(void)
+{ /* XMEDIAINFO: dwFlags, dwInputSize, dwOutputSize, dwMaxLookahead */
+    memset(HOSTP(ARG(1)), 0, 16);
+    MEM32(ARG(1) + 4) = 0x800;
+    ret(S_OK_, 2);
+}
+static void xmo_GetStatus(void)
+{
+    int n = 0, i;
+    LOCK();
+    for (i = 0; i < g_npending; i++) n += g_pending[i].stream == ARG(0);
+    UNLOCK();
+    MEM32(ARG(1)) = n < (int)MEM32(ARG(0) + O_MAXPKT) ? 1 /* XMO_STATUSF_ACCEPT_INPUT_DATA */ : 0;
+    ret(S_OK_, 2);
+}
+static void xmo_Process(void)
+{ /* (this, pInputPacket, pOutputPacket) */
+    uint32_t pkt = ARG(1), i;
+    if (pkt) {
+        if (MEM32(pkt + 0xC)) MEM32(MEM32(pkt + 0xC)) = E_PENDING_;
+        if (MEM32(pkt + 8)) MEM32(MEM32(pkt + 8)) = 0;
+        if (g_npending == MAX_PENDING) complete_stream(0, 0, 0);
+        LOCK();
+        g_pending[g_npending].stream = ARG(0);
+        g_pending[g_npending].played = 0;
+        for (i = 0; i < 7; i++) g_pending[g_npending].pkt[i] = MEM32(pkt + 4 * i);
+        g_npending++;
+        UNLOCK();
+    }
+    ret(S_OK_, 3);
+}
+static void xmo_Discontinuity(void) { ret(S_OK_, 1); }
+static void xmo_Flush(void)
+{
+    complete_stream(ARG(0), 0x8000000Bu, 0); /* XMEDIAPACKET_STATUS_FLUSHED */
+    ret(S_OK_, 1);
+}
+
+/* the vtable's entries: guest code addresses no translated function uses,
+ * above the kernel's thunks (0xFE000000 + 4 * ordinal) */
+#define DSH_THUNK_BASE 0xFFFE0000u
+static const recomp_func_t g_xmo[7] = {xmo_AddRef, xmo_Release, xmo_GetInfo, xmo_GetStatus,
+                                       xmo_Process, xmo_Discontinuity, xmo_Flush};
+
+recomp_func_t dsound_hle_lookup(uint32_t va)
+{
+    uint32_t i = (va - DSH_THUNK_BASE) / 4;
+    if (va < DSH_THUNK_BASE || (va & 3) || i >= 7) return (recomp_func_t)0;
+    return g_xmo[i];
+}
+
+static uint32_t create_stream(uint32_t desc)
+{
+    /* DSSTREAMDESC: dwFlags, dwMaxAttachedPackets, lpwfxFormat, lpfnCallback, lpvContext, lpMixBins */
+    static uint32_t vtable;
+    uint32_t o;
+    int i;
+    if (!vtable) {
+        vtable = guest_alloc(7 * 4, 16);
+        for (i = 0; i < 7; i++) MEM32(vtable + 4u * (uint32_t)i) = DSH_THUNK_BASE + 4u * (uint32_t)i;
+    }
+    o = new_object(K_STREAM);
+    if (!o) return 0;
+    if (dslog()) fprintf(stderr, "[DSOUND] stream %08X flags %08X packets %u\n", o, MEM32(desc), MEM32(desc + 4));
+    MEM32(o + O_VTABLE) = vtable;
+    default_headroom(o, MEM32(desc));
+    MEM32(o + O_MAXPKT) = MEM32(desc + 4) ? MEM32(desc + 4) : 1;
+    set_format(o, MEM32(desc + 8));
+    LOCK();
+    set_mixbins(voice(o), MEM32(desc + 0x14), 1);
+    UNLOCK();
+    MEM32(o + O_DATA) = MEM32(desc + 0xC);
+    MEM32(o + O_SIZE) = MEM32(desc + 0x10);
+    return o;
+}
+void dsh_IDirectSound_CreateSoundStream(void)
+{ /* (pDS, pdssd, ppStream, pUnkOuter) */
+    MEM32(ARG(2)) = create_stream(ARG(1));
+    ret(S_OK_, 4);
+}
+void dsh_DirectSoundCreateStream(void)
+{ /* (pdssd, ppStream) */
+    MEM32(ARG(1)) = create_stream(ARG(0));
+    ret(S_OK_, 2);
+}
+void dsh_IDirectSoundStream_FlushEx(void)
+{ /* (stream, REFERENCE_TIME, dwFlags) */
+    complete_stream(ARG(0), 0x8000000Bu, 0);
+    ret(S_OK_, 4);
+}

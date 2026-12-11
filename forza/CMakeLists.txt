@@ -1,0 +1,195 @@
+cmake_minimum_required(VERSION 3.20)
+
+# ============================================================================
+# YOUR_GAME_NAME - Static Recompilation
+#
+# Copy this template to your game project root and customize:
+#   1. Change the project name below
+#   2. Set XBOXRECOMP_DIR to where you cloned xboxrecomp
+#   3. Adjust source file lists as you add game-specific code
+#   4. Add any game-specific compile definitions or link libraries
+# ============================================================================
+
+project(forza_recomp C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+# Common definitions
+add_compile_definitions(
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+)
+
+# ── xboxrecomp toolkit ──────────────────────────────────────────
+#
+# Option A: xboxrecomp as a subdirectory (simplest)
+#   Place xboxrecomp/ next to your game project and use a relative path.
+#
+# Option B: find_package (if you install xboxrecomp system-wide)
+#   find_package(xboxrecomp REQUIRED)
+#
+# Adjust this path to point to your xboxrecomp clone:
+set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp" CACHE PATH
+    "Path to the xboxrecomp toolkit root directory")
+
+# SDL3 game controllers (src/input/pad_host_win32.c). Found here,
+# before the runtime, so the imported target is visible to both; the DLL and
+# the community mapping database go next to the executable (below).
+set(FORZA_SDL3_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../deps/SDL3-3.4.18/cmake" CACHE PATH "SDL3 cmake dir")
+set(FORZA_PAD_DB "${CMAKE_CURRENT_SOURCE_DIR}/../deps/gamecontrollerdb.txt" CACHE FILEPATH "gamecontrollerdb.txt")
+if(EXISTS "${FORZA_SDL3_DIR}/SDL3Config.cmake")
+    set(SDL3_DIR "${FORZA_SDL3_DIR}")
+    find_package(SDL3 CONFIG QUIET)
+endif()
+
+# Add xboxrecomp as a subdirectory -- this builds all 6 runtime libraries
+# and provides the 'xboxrecomp' umbrella target to link against.
+add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
+
+# ── Recompiled game executable ──────────────────────────────────
+
+# Collect generated recompiled code.
+# The recomp pipeline outputs files into src/recomp/gen/.
+# With --split 1000, you get gen_0000.c, gen_0001.c, etc.
+# CONFIGURE_DEPENDS so re-running the recompiler picks up added/removed files
+# without a manual re-configure. A plain GLOB is evaluated once at configure
+# time, so a newly generated file (an extra chunk, recomp_stubs_unresolved.c)
+# is silently left out of the build and shows up as unresolved externals.
+# Workspace layout: the lift pipeline writes the generated code to ../pipeline/gen.
+set(RECOMP_GEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../work/pipeline/gen" CACHE PATH
+    "Directory with the generated recomp sources (recomp --gen-dir)")
+file(GLOB RECOMP_GEN_SOURCES CONFIGURE_DEPENDS "${RECOMP_GEN_DIR}/*.c")
+
+# Core game sources
+set(GAME_SOURCES
+    src/main.c
+    src/recomp_manual.c
+    src/dsound_hle.c        # FZ_DSOUND: DirectSound in software
+    # Add game-specific sources here, e.g.:
+    # src/asset_loader.c
+    # src/custom_renderer.c
+)
+
+# The recomp pipeline also generates a dispatch header and function declarations.
+# These are included by the generated .c files:
+#   src/recomp/gen/recomp_funcs.h    - extern declarations for all recompiled functions
+#   src/recomp/recomp_dispatch.h     - binary search dispatch table
+#   src/recomp/recomp_types.h        - register model, ICALL macros, MEM helpers
+
+add_executable(${PROJECT_NAME} WIN32
+    ${GAME_SOURCES}
+    ${RECOMP_GEN_SOURCES}
+)
+
+# The GP's effects program compiled ahead of time (src/gp/gp_effects.c,
+# generated ahead of time from a race recording of the DSP; optional,
+# main.c hands it to the APU). It includes the runtime's dsp56k.c.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/gp/gp_effects.c)
+    target_sources(${PROJECT_NAME} PRIVATE src/gp/gp_effects.c)
+    set_source_files_properties(src/gp/gp_effects.c PROPERTIES
+        INCLUDE_DIRECTORIES ${XBOXRECOMP_DIR}/src/apu)
+    # Optimised on its own (minutes for MSVC); left out of /GL so that every
+    # /LTCG link does not compile it again.
+    if(MSVC AND NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        set_source_files_properties(src/gp/gp_effects.c PROPERTIES COMPILE_OPTIONS "/GL-")
+    endif()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE FZ_HAVE_GP_AOT=1)
+endif()
+
+# Link against the xboxrecomp umbrella target (all 6 runtime libraries)
+target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
+
+# The title's own run-log lines are the "Game log lines" of the settings
+# window (src/platform/recomp_log.h: RECOMP_LOG_GAME = 3).
+target_compile_definitions(${PROJECT_NAME} PRIVATE RECOMP_LOG_TU_CAT=3)
+
+# Include paths for generated recomp headers
+target_include_directories(${PROJECT_NAME} PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/recomp
+    ${RECOMP_GEN_DIR}
+    ${XBOXRECOMP_DIR}/include
+)
+
+# SDL3.dll and gamecontrollerdb.txt beside the executable.
+if(TARGET SDL3::SDL3)
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:${PROJECT_NAME}>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FORZA_PAD_DB} $<TARGET_FILE_DIR:${PROJECT_NAME}>)
+endif()
+
+# Windows SDK libraries needed at link time
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    d3d11
+    dxgi
+    dxguid
+    $<IF:$<BOOL:${MINGW}>,xinput1_4,xinput>   # see src/input/CMakeLists.txt
+    winmm
+    # Lets the fault handler resolve the host RIP back to the generated
+    # function's symbol, i.e. to the guest function that faulted.
+    dbghelp
+)
+
+# MSVC-specific: large address aware, increase section limit for big generated files
+if(MSVC)
+    target_link_options(${PROJECT_NAME} PRIVATE
+        /LARGEADDRESSAWARE
+        /MAP    # linker map, so tools/symbolize.py can name a crash address
+        /DYNAMICBASE:NO   # fixed 0x140000000 base, so a crash RIP matches the map
+    )
+    # The generated code files can be very large. Increase object file section limit.
+    target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)
+    # compile the generated chunks in parallel. MSBuild otherwise
+    # runs cl one file at a time inside a project. 6, not all 12 threads: each
+    # ~1.3 MB chunk at /O2 can take a GB or two of RAM.
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")   # clang-cl ignores /MP
+        target_compile_options(${PROJECT_NAME} PRIVATE /MP6)
+    endif()
+    # FORZA_LTCG=ON compiles the lifted code for whole-program
+    # optimisation (/GL + /LTCG), so the many small functions inline across the
+    # chunk files, and drops the per-function stack cookie (/GS-). Heavy to
+    # link; built in its own directory to compare.
+    option(FORZA_LTCG "Whole-program optimisation of the generated code" OFF)
+    # clang-cl (build-clang, for benchmarking against MSVC).
+    # -fwrapv: the lifted code relies on two's-complement wraparound;
+    # clang-cl already defaults to -fno-strict-aliasing (said explicitly here).
+    # FORZA_LTCG maps to ThinLTO; it needs lld-link and llvm-lib.
+    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+        target_compile_options(${PROJECT_NAME} PRIVATE
+            /clang:-fwrapv /clang:-fno-strict-aliasing)
+        if(FORZA_LTCG)
+            # /volatile:iso is clang-cl's default on x64; stated for parity.
+            target_compile_options(${PROJECT_NAME} PRIVATE -flto=thin /GS- /volatile:iso)
+            set(FORZA_LTO_JOBS 4 CACHE STRING "ThinLTO backend threads at link time")
+            target_link_options(${PROJECT_NAME} PRIVATE /opt:lldltojobs=${FORZA_LTO_JOBS})
+        endif()
+    elseif(FORZA_LTCG)
+        target_compile_options(${PROJECT_NAME} PRIVATE /GL /GS-)
+        # volatile:iso -- guest memory accesses stay volatile (performed, in
+        # order among themselves) but stop being compiler fences for the lifted
+        # register globals; x64 keeps the x86 store order in hardware.
+        option(FORZA_VOLATILE_ISO "ISO volatile semantics for the generated code" OFF)
+        if(FORZA_VOLATILE_ISO)
+            target_compile_options(${PROJECT_NAME} PRIVATE /volatile:iso)
+        endif()
+        target_link_options(${PROJECT_NAME} PRIVATE /LTCG)
+    endif()
+endif()
+
+# ── Game-specific additions ─────────────────────────────────────
+#
+# Add any game-specific libraries, loaders, or custom renderers below.
+# Examples:
+#
+# # Custom texture loader for your game's format
+# target_sources(${PROJECT_NAME} PRIVATE src/texture_loader.c)
+#
+# # If your game uses RenderWare, you may need a RW bridge layer
+# target_sources(${PROJECT_NAME} PRIVATE src/rw_bridge.c)
+#
+# # Additional compile definitions for debugging
+# target_compile_definitions(${PROJECT_NAME} PRIVATE
+#     ENABLE_ICALL_TRACE=1
+#     VERBOSE_KERNEL_LOG=1
+# )
