@@ -50,6 +50,7 @@ If a step fails, it says which one and where its log is
 | `--no-ltcg` | faster, lighter build; slightly slower game |
 | `--skip-pipeline` | rebuild without translating the code again |
 | `--any-xbe` | build from a different `default.xbe` (it will almost certainly not run) |
+| `--gp-recording <file>` | less CPU for the audio effects (section 5) |
 
 ## 3. Play
 
@@ -73,12 +74,34 @@ git pull --recurse-submodules
 `deps\`, `work\` and `out\` are not in git; `out\runs\` (settings, saves the
 game wrote) stays as it was.
 
+## 5. Optional: audio effects compiled ahead of time
+
+The game's audio effects are a program for the Xbox's sound DSP, which the port
+interprets. Compiled ahead of time it takes about 0.1 CPU core less; the sound
+is the same. It is the game's code, so you make it from your own copy:
+
+1. Record a few frames of it during a race (from `out\`, in a command prompt;
+   the recording starts 3 minutes after the game's sound does, so be in a race
+   by then):
+   ```
+   set RECOMP_APU_GP_RECORD=gp.rec
+   set RECOMP_APU_GP_RECORD_AT=270000
+   forza_recomp.exe
+   ```
+2. Build again with it:
+   ```
+   .\build.cmd ..\ForzaMotorsport --skip-pipeline --gp-recording out\gp.rec
+   ```
+
+The result (`forza\src\gp\gp_effects.c`, not in git) is used by every later
+build; delete it to go back to the interpreter.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `xboxrecomp/` | submodule: the [xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp) this port builds on (runtime, recompiler, tools), pinned to a tagged commit |
-| `forza/` | the game project: `src/main.c`, `src/recomp_manual.c` (hand-written functions), `seed_functions.json`, `mmio_functions.json`, `CMakeLists.txt`, `build.py` |
+| `forza/` | the game project: `src/main.c`, `src/recomp_manual.c` (hand-written functions), `seed_functions.json`, `mmio_functions.json`, `CMakeLists.txt`, `build.py`, `tools/gp_replay` (audio effects, section 5) |
 | `retro/` | scripts and notes for old PCs (Windows XP, 32-bit) |
 | `CHANGELOG.md` | runtime changes made for this port |
 

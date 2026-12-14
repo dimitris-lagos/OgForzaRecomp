@@ -1,6 +1,7 @@
 """Build the Forza Motorsport PC port from the game's own files.
 
     build.cmd <game folder> [--out DIR] [--jobs N] [--no-ltcg] [--skip-pipeline] [--any-xbe]
+              [--gp-recording FILE]
 
 <game folder> holds the game as dumped from the disc: default.xbe and the
 media folders. Nothing is written into it. Everything this script makes goes
@@ -194,6 +195,34 @@ def pipeline(xbe, out, pydir):
         say(f"lift: {name} done ({secs:.0f} s)")
 
 
+def gp_effects(recording, work, cmake, generator):
+    """Compile the game's audio effects program (DSP code) ahead of time: the
+    frames the player recorded give forza/src/gp/gp_effects.c, which the
+    project's CMakeLists.txt picks up when it is there."""
+    build = work / "gp_replay"
+    say("audio effects: building gp_replay ...")
+    run([cmake, "-S", str(PROJECT / "tools" / "gp_replay"), "-B", str(build), "-G", generator,
+         "-A", "x64", f"-DXBOXRECOMP_SRC={XR / 'src'}"], log=work / "gp_configure.log")
+    run([cmake, "--build", str(build), "--config", "Release"], log=work / "gp_build.log")
+    dest = PROJECT / "src" / "gp" / "gp_effects.c"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = work / "gp_effects.c"
+    tmp.unlink(missing_ok=True)
+    log = work / "gp_replay.log"
+    with open(log, "w", encoding="utf-8", errors="replace") as f:
+        rc = subprocess.run([str(build / "Release" / "gp_replay.exe"), str(recording), "--emit-c", str(tmp),
+                             "--emit-name", "fz_gp_compiled"], stdout=f, stderr=subprocess.STDOUT).returncode
+    # 1: some frames differ from the recording, which is normal (the game
+    # wrote the DSP's memory during them); the C is complete either way.
+    if rc not in (0, 1) or not tmp.exists():
+        fail(f"gp_replay failed (exit {rc}); full log: {log}")
+    if dest.exists() and dest.read_bytes() == tmp.read_bytes():
+        tmp.unlink()        # unchanged: do not compile it again
+    else:
+        shutil.move(str(tmp), str(dest))
+    say("audio effects: forza/src/gp/gp_effects.c is ready")
+
+
 def write_settings(out_dir, game_dir):
     ini = out_dir / "runs" / "settings.ini"
     ini.parent.mkdir(parents=True, exist_ok=True)
@@ -225,7 +254,12 @@ def main():
                     help="reuse work/pipeline/gen from an earlier run")
     ap.add_argument("--any-xbe", action="store_true",
                     help="build even if default.xbe is not the expected v1.0 build")
+    ap.add_argument("--gp-recording", metavar="FILE",
+                    help="compile the audio effects program ahead of time from this"
+                         " recording (README, section 5); kept for later builds")
     a = ap.parse_args()
+    if a.gp_recording and not Path(a.gp_recording).is_file():
+        fail(f"{a.gp_recording} not found.")
 
     if sys.version_info < (3, 10):
         fail("Python 3.10 or newer is needed.")
@@ -254,6 +288,9 @@ def main():
         say("lift: reusing work/pipeline/gen")
     else:
         pipeline(xbe, work / "pipeline", pydir)
+
+    if a.gp_recording:
+        gp_effects(Path(a.gp_recording).resolve(), work, cmake, VS_GENERATORS[vs_major])
 
     build = work / "build"
     say("configure ...")
