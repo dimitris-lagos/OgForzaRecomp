@@ -348,6 +348,7 @@ static void fx_process(float *out, const float *send, uint32_t frames)
     float ra = g_rv[0].in * 0.015f, rb = g_rv[1].in * 0.015f;
     float al = g_mix[0][0] * 0.70710678f, ar = g_mix[1][0] * 0.70710678f; /* crosstalk's broadband gain */
     float bl = g_mix[0][1] * 0.70710678f, br = g_mix[1][1] * 0.70710678f;
+    float front = g_xtalk ? 1.41421356f : 1; /* the fold of bins 6 and 7 (gain_bins) holds that gain too: the filters have their own */
     static ApuFxXtalk xtalk;
     if (!g_fx_on) return;
     if (g_xtalk) al *= 1.41421356f, ar *= 1.41421356f, bl *= 1.41421356f, br *= 1.41421356f;
@@ -355,7 +356,7 @@ static void fx_process(float *out, const float *send, uint32_t frames)
     if (bl == 0 && br == 0) rb = 0;
     for (i = 0; i < frames; i++) {
         float *o = out + (size_t)i * 2;
-        float in = send[SENDS * i] + send[SENDS * i + 1], x = send[SENDS * i + 2], y = send[SENDS * i + 3];
+        float in = send[SENDS * i] + send[SENDS * i + 1], x = front * send[SENDS * i + 2], y = front * send[SENDS * i + 3];
         if (ra > 0) {
             float l = reverb_side(&g_rv[0], 0, in * ra), r = reverb_side(&g_rv[0], 1, in * ra);
             x += al * l, y += ar * r;
