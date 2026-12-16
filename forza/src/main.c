@@ -31,6 +31,7 @@
  */
 
 #include "launcher.h"
+#include "recomp_exit_hook.h"
 int fz_dsound_on(void);       /* dsound_hle.c: FZ_DSOUND */
 #include "platform/host_sampler.h"
 #include "platform/host_thread_name.h"
@@ -905,6 +906,12 @@ static void fz_runtime_after_settings(void)
 
 /* ── WinMain ───────────────────────────────────────────────── */
 
+static void flush_log(const char *why)
+{
+    (void)why;
+    recomp_log_flush();
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow)
 {
@@ -1036,6 +1043,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     }
     if (!recomp_launcher_run("Forza Motorsport"))
         return 0;
+    /* stderr has its file by now: the disk writes leave the frame's threads. */
+    recomp_log_async();
+    recomp_exit_hook_add(flush_log);
+    atexit(recomp_log_flush);
     fz_runtime_after_settings();
     /* Sound engine DirectSound: nothing drives the APU, so it is not
      * brought up and its registers stay plain memory (no trap). */
