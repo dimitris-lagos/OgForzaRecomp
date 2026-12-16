@@ -1775,7 +1775,7 @@ static void set_filter(Voice *v, uint32_t d)
     v->peq = 0;
     if (!v->ctrl3d && v->channels == 1 && (mode & 2)) {
         uint16_t gw = (uint16_t)(fcb >> 16);
-        float gain = gw < 0x8000 ? gw / 16384.0f : (gw >= 0xC000 && gw < 0xE000) ? -(float)(gw - 0xC000) / 8192.0f : 0.0f;
+        float gain = gw < 0x8000 ? gw / 8192.0f : (gw >= 0xC000 && gw < 0xE000) ? -(float)(gw - 0xC000) / 8192.0f : 0.0f;
         if (gain != 0) {
             float half = 0.5f * powf(2, (float)(int16_t)(fcb & 0xFFFF) / 4096.0f);
             float w = asinf(half < 0.0001f ? 0.0001f : half > 0.999f ? 0.999f : half), gg = tanf(w < 1.5f ? w : 1.5f);
