@@ -395,6 +395,10 @@ typedef struct {
     int dir_on, dir_at, dir_step;
     float dir_tar[2][32], dir_cur[2][32], dir_itd_tar, dir_itd; /* newest sample last; delay > 0: the left ear's */
     float dir_hist[2 * DIR_HIST];
+    uint32_t dir_key, dir_was; /* the light path's: the direction it shares a filter for, and the last period's; 0: none */
+    float want, src;     /* the light path's masking: gains as power without it, the sound's own power */
+    uint32_t age;              /* periods mixed since it started */
+    int masked;
     uint32_t attack, release; /* SetEG's amplitude envelope, in output frames (0: at once) */
     float env;        /* how far the attack has come, 0..1 */
     double pos; /* in frames: from the play region's start, or into the stream's oldest unplayed packet */
@@ -578,16 +582,28 @@ static const uint8_t *dir_pair(float az, float el)
     at = DIR_INDEX + 2u * (uint32_t)(a * 31 + e);
     return (const uint8_t *)XBOX_PTR(DIR_TABLE + 32u * MEM16(at));
 }
+static void dir_taps(const uint8_t *p, int far_, float tar[2][32], float *itd)
+{
+    int k, c; /* 0 left, 1 right */
+    for (c = 0; c < 2; c++) {
+        const uint8_t *t = c == far_ ? p : p + 32;
+        for (k = 0; k < DIR_TAPS; k++) tar[c][DIR_TAPS - k] = (t[k] & 0x80 ? -(float)(t[k] & 0x7F) : (float)t[k]) * DIR_LEVEL;
+        tar[c][0] = 0;
+    }
+    *itd = far_ ? -(float)p[31] : p[31]; /* above 0 the left ear waits */
+}
+/* Whether a voice goes through a filter it shares (the light path, below). */
+static int dir_shared(const Voice *v) { return !fx_enabled() && v->kind != K_STREAM && v->channels == 1 && v->fading != 2; }
 static void dir_set(Voice *v, float az, float el)
 {
     const uint8_t *p = dir_pair(az, el);
-    int far_ = az < 0, k, c; /* 0 left, 1 right */
-    for (c = 0; c < 2; c++) {
-        const uint8_t *t = c == far_ ? p : p + 32;
-        for (k = 0; k < DIR_TAPS; k++) v->dir_tar[c][DIR_TAPS - k] = (t[k] & 0x80 ? -(float)(t[k] & 0x7F) : (float)t[k]) * DIR_LEVEL;
-        v->dir_tar[c][0] = 0;
+    if (dir_shared(v)) {
+        v->dir_key = 1 + 2 * (uint32_t)((p - (const uint8_t *)XBOX_PTR(DIR_TABLE)) / 32) + (az < 0);
+        v->dir_on = 0;
+        return;
     }
-    v->dir_itd_tar = far_ ? -(float)p[31] : p[31]; /* above 0 the left ear waits */
+    v->dir_key = 0;
+    dir_taps(p, az < 0, v->dir_tar, &v->dir_itd_tar);
     if (!v->dir_on) { /* its first period: no way to go */
         memcpy(v->dir_cur, v->dir_tar, sizeof v->dir_cur);
         memset(v->dir_hist, 0, sizeof v->dir_hist);
@@ -647,7 +663,7 @@ static void direction(Voice *v)
             return;
         }
     }
-    v->dir_on = 0;
+    v->dir_on = 0, v->dir_key = 0;
 }
 
 /* distance and cone; the direction is a filter (above) */
@@ -812,14 +828,18 @@ static void gains(Voice *v, Gains *G, uint32_t frames)
             /* nothing of the sound the voice played before */
             memset(v->px, 0, sizeof v->px), memset(v->lp, 0, sizeof v->lp);
             memset(v->lp_s, 0, sizeof v->lp_s), memset(v->peq_s, 0, sizeof v->peq_s);
-            v->dir_on = 0;
+            v->dir_on = 0, v->dir_key = v->dir_was = 0;
+            v->age = 0, v->src = 0, v->masked = 0;
         }
+        v->dir_was = v->dir_key;
         direction(v);
         if (v->env < 1) {
             v->env += (float)frames / v->attack;
             if (v->env > 1) v->env = 1;
             for (i = 0; i < 3; i++) to[i] *= v->env;
         }
+        v->want = to[0] * to[0] + to[1] * to[1];
+        if (v->masked) memset(to, 0, sizeof to);
     }
     G->g[0] = v->last_g[0], G->g[1] = v->last_g[1], G->send = v->last_g[2];
     G->dg[0] = (to[0] - G->g[0]) / frames, G->dg[1] = (to[1] - G->g[1]) / frames;
@@ -933,12 +953,41 @@ static void mix_buffer_hq(Voice *v, float *out, uint32_t frames, Gains *G, float
  * run of taps instead of two. */
 #define BLOCK 256
 
-static const int16_t *adpcm_at(Voice *v, uint32_t block, int ch)
+/* A mono block decoded through one table: for each step and code, the change
+ * and the next step. */
+static void adpcm_mono(const uint8_t *in, int16_t *out)
+{
+    static struct { int32_t d, next; } tab[89][16];
+    const uint8_t *p = in + 4, *end = in + 36;
+    int s = (int16_t)(in[0] | in[1] << 8), k = in[2] > 88 ? 88 : in[2];
+    if (!tab[88][0].d) {
+        int i, c;
+        for (i = 0; i < 89; i++)
+            for (c = 0; c < 16; c++) {
+                int st = g_ima_step[i], d = st >> 3, n = i + g_ima_index[c];
+                if (c & 1) d += st >> 2;
+                if (c & 2) d += st >> 1;
+                if (c & 4) d += st;
+                tab[i][c].d = c & 8 ? -d : d, tab[i][c].next = n < 0 ? 0 : n > 88 ? 88 : n;
+            }
+    }
+    *out++ = (int16_t)s;
+    for (; p < end; p++) {
+        int c = *p, h;
+        for (h = 0; h < 2; h++, c >>= 4) {
+            s += tab[k][c & 15].d, k = tab[k][c & 15].next;
+            if ((int16_t)s != s) s = s < 0 ? -32768 : 32767;
+            *out++ = (int16_t)s;
+        }
+    }
+}
+
+static int16_t *adpcm_at(Voice *v, uint32_t block)
 {
     int k = v->cache_addr[0] == block ? 0 : v->cache_addr[1] == block ? 1 : -1;
     if (k < 0) {
         k = v->cache_next, v->cache_next ^= 1;
-        adpcm_block(HOSTP(block), ch, v->cache[k]);
+        adpcm_mono(HOSTP(block), v->cache[k]);
         v->cache_addr[k] = block;
     }
     return v->cache[k];
@@ -947,23 +996,22 @@ static const int16_t *adpcm_at(Voice *v, uint32_t block, int ch)
 /* frames of a mono ADPCM sound from v->pos, each with its next one inside the sound */
 static void resample_adpcm(Voice *v, uint32_t data, double dt, float *x, uint32_t frames)
 {
-    const float scale = 1.0f / 32768.0f, frac = 1.0f / 4294967296.0f;
-    uint64_t pos = (uint64_t)(v->pos * 4294967296.0), step_ = (uint64_t)(dt * 4294967296.0);
-    uint32_t i, at = ~0u;
-    const int16_t *pcm = NULL;
-    int16_t buf[ADPCM_FRAMES + 1];
-    for (i = 0; i < frames; i++, pos += step_) {
-        uint32_t n = (uint32_t)(pos >> 32), k = n % ADPCM_FRAMES;
-        float a, b;
-        if (n / ADPCM_FRAMES != at) {
-            at = n / ADPCM_FRAMES;
-            pcm = adpcm_at(v, data + at * v->align, 1);
-            memcpy(buf, pcm, ADPCM_FRAMES * sizeof *buf);
-            /* the frame after the block's last: its neighbour's first, which its header holds */
-            buf[ADPCM_FRAMES] = (int16_t)MEM16(data + (at + 1) * v->align);
+    const float scale = 1.0f / 32768.0f;
+    uint32_t at = (uint32_t)v->pos / ADPCM_FRAMES, i = 0;
+    uint32_t pos = (uint32_t)((v->pos - at * (double)ADPCM_FRAMES) * 16777216.0); /* in the block, 8.24 */
+    const uint32_t step_ = dt < 64 ? (uint32_t)(dt * 16777216.0 + 0.5) : 64u << 24;
+    while (i < frames) {
+        int16_t *pcm = adpcm_at(v, data + at * v->align);
+        uint32_t n = ((ADPCM_FRAMES << 24) - 1 - pos) / step_ + 1; /* to the block's end */
+        /* the frame after the block's last: its neighbour's first, which its header holds */
+        pcm[ADPCM_FRAMES] = (int16_t)MEM16(data + (at + 1) * v->align);
+        if (n > frames - i) n = frames - i;
+        for (; n; n--, i++, pos += step_) {
+            const int16_t *p = pcm + (pos >> 24);
+            float a = p[0], b = p[1];
+            x[i] = (a + (b - a) * ((float)(int32_t)(pos & 0xFFFFFF) * (1.0f / 16777216.0f))) * scale;
         }
-        a = buf[k], b = buf[k + 1];
-        x[i] = (a + (b - a) * ((float)(int32_t)((uint32_t)pos >> 1) * (2 * frac))) * scale;
+        while (pos >> 24 >= ADPCM_FRAMES) pos -= ADPCM_FRAMES << 24, at++;
     }
 }
 
@@ -1028,54 +1076,314 @@ static void dir_block(Voice *v, const float *x, float *l, float *r, uint32_t fra
  * are silence: the voice only moves on. */
 #define SILENT_GAIN 1.6e-5f
 
+/* The next frames of a buffer's sound at the output rate (r NULL: mono);
+ * returns how many there were before it ended. skip: only moves on. */
+static uint32_t voice_line(Voice *v, uint32_t data, double dt, uint32_t stop, uint32_t lstart, uint32_t lend, int skip, float *l,
+                           float *r, uint32_t chunk)
+{
+    const int mono = !r, adpcm = v->tag == WAVE_FORMAT_XBOX_ADPCM;
+    uint32_t done = 0;
+    while (done < chunk) { /* the resampled voice */
+        uint32_t n, run = 0;
+        if (v->pos >= stop) {
+            if (!v->looping) {
+                v->playing = 0, v->pos = 0;
+                break;
+            }
+            v->pos = lstart + fmod(v->pos - lstart, lend - lstart);
+        }
+        if (skip) { /* no sound: to the end of the chunk or of the sound */
+            double left = (stop - v->pos) / dt;
+            run = left < chunk - done ? (uint32_t)left + 1 : chunk - done;
+            v->pos += run * dt, done += run;
+            continue;
+        }
+        if (mono && adpcm && stop - v->pos > 2) { /* as far as both neighbours lie before the end */
+            double left = (stop - 2 - v->pos) / dt;
+            run = left < chunk - done ? (uint32_t)left : chunk - done;
+            if (run) {
+                resample_adpcm(v, data, dt, l + done, run);
+                v->pos += run * dt, done += run;
+                continue;
+            }
+        }
+        { /* any format, and the frames around a sound's end */
+            float f, l0, r0, l1, r1;
+            uint32_t n1;
+            n = (uint32_t)v->pos, n1 = n + 1 < stop ? n + 1 : v->looping ? lstart : n;
+            f = (float)(v->pos - n);
+            fetch(v, data, n, &l0, &r0);
+            fetch(v, data, n1, &l1, &r1);
+            l[done] = l0 + (l1 - l0) * f;
+            if (!mono) r[done] = r0 + (r1 - r0) * f;
+            v->pos += dt, done++;
+        }
+    }
+    return done;
+}
+
+/* ---- the light path's shared work -----------------------------------------
+ * A race's 60 voices are some ten cars' engines, tyres and exhausts: all of a
+ * car's come from one direction. Voices of one direction are summed, then go
+ * through its filter once (the filter is linear: the same sound). The filters
+ * before that run one voice to a lane, four voices at a time. */
+
+/* The sum of the voices in one direction, per ear, after its last frames. */
+typedef struct {
+    uint32_t key; /* Voice.dir_key; 0: free */
+    int fed;      /* something was added in this period */
+    float tap[2][32], itd;
+    float in[2][DIR_HIST + BLOCK + 4];
+} DirBus;
+#define MAX_DIRS 64
+static DirBus g_dir[MAX_DIRS];
+static float g_dry[2][BLOCK + 4]; /* voices with no direction */
+static int g_dry_fed;
+static uint32_t g_dirs_run; /* since the last cost line */
+
+static DirBus *dir_bus(uint32_t key)
+{
+    DirBus *empty = NULL;
+    int i;
+    for (i = 0; i < MAX_DIRS; i++) {
+        if (g_dir[i].key == key) return &g_dir[i];
+        if (!g_dir[i].key && !empty) empty = &g_dir[i];
+    }
+    if (!empty) return NULL;
+    memset(empty, 0, sizeof *empty);
+    empty->key = key;
+    dir_taps((const uint8_t *)XBOX_PTR(DIR_TABLE + 32u * ((key - 1) / 2)), (key - 1) & 1, empty->tap, &empty->itd);
+    return empty;
+}
+
+/* to[i] += x[i] * gain, the gain a straight line times another (w) */
+static void add_ramp(float *to, const float *x, float g, float dg, float w, float dw, uint32_t frames)
+{
+    const __m128 dg4 = _mm_set1_ps(4 * dg), dw4 = _mm_set1_ps(4 * dw);
+    __m128 vg = _mm_setr_ps(g, g + dg, g + 2 * dg, g + 3 * dg), vw = _mm_setr_ps(w, w + dw, w + 2 * dw, w + 3 * dw);
+    uint32_t i;
+    if (w == 1 && dw == 0)
+        for (i = 0; i < frames; i += 4) {
+            _mm_storeu_ps(to + i, _mm_add_ps(_mm_loadu_ps(to + i), _mm_mul_ps(_mm_loadu_ps(x + i), vg)));
+            vg = _mm_add_ps(vg, dg4);
+        }
+    else
+        for (i = 0; i < frames; i += 4) {
+            _mm_storeu_ps(to + i, _mm_add_ps(_mm_loadu_ps(to + i), _mm_mul_ps(_mm_loadu_ps(x + i), _mm_mul_ps(vg, vw))));
+            vg = _mm_add_ps(vg, dg4), vw = _mm_add_ps(vw, dw4);
+        }
+}
+
+static void light_add(uint32_t key, const float *x, const Gains *G, float w, float dw, uint32_t frames)
+{
+    DirBus *b = key ? dir_bus(key) : NULL;
+    float *l = g_dry[0], *r = g_dry[1];
+    if (b) l = b->in[0] + DIR_HIST, r = b->in[1] + DIR_HIST, b->fed = 1;
+    else g_dry_fed = 1;
+    add_ramp(l, x, G->g[0], G->dg[0], w, dw, frames);
+    add_ramp(r, x, G->g[1], G->dg[1], w, dw, frames);
+}
+
+/* A voice's filtered period into its direction; from its last one to the new
+ * where that changed. */
+static void light_out(Voice *v, const float *x, const Gains *G, uint32_t frames)
+{
+    __m128 s = _mm_setzero_ps();
+    float p[4], ms;
+    uint32_t i;
+    for (i = 0; i < frames; i += 4) s = _mm_add_ps(s, _mm_mul_ps(_mm_loadu_ps(x + i), _mm_loadu_ps(x + i)));
+    _mm_storeu_ps(p, s);
+    ms = (p[0] + p[1] + p[2] + p[3]) / frames;
+    v->src = ms > v->src ? ms : v->src + 0.03f * (ms - v->src);
+    v->energy += ms * frames * (G->g[0] * G->g[0] + G->g[1] * G->g[1]);
+    if (v->dir_was && v->dir_was != v->dir_key) {
+        light_add(v->dir_was, x, G, 1, -1.0f / frames, frames);
+        light_add(v->dir_key, x, G, 0, 1.0f / frames, frames);
+    } else light_add(v->dir_key, x, G, 1, 0, frames);
+}
+
+/* Voices waiting for the filters they need: 1 the low-pass, 2 the band, 4 the
+ * high shelf. */
+typedef struct {
+    Voice *v;
+    Gains G;
+    float shelf;
+} LightJob;
+static LightJob g_job[8][4];
+static float g_job_x[8][4][BLOCK + 4];
+static int g_njob[8];
+
+static void light_flush(int kind, uint32_t frames)
+{
+    LightJob *j = g_job[kind];
+    float (*x)[BLOCK + 4] = g_job_x[kind];
+    int n = g_njob[kind], k;
+    uint32_t i;
+    __m128 cut, q, band, low, gk, a1, a2, a3, s0, s1, g, px, lp;
+    float m[13][4];
+    const __m128 two = _mm_set1_ps(2), sb = _mm_set1_ps(SHELF_B), sc = _mm_set1_ps(SHELF_C);
+    if (!n) return;
+    memset(m, 0, sizeof m);
+    for (k = 0; k < n; k++) {
+        const Voice *v = j[k].v;
+        m[0][k] = v->lp_f[0], m[1][k] = v->lp_q[0], m[2][k] = v->lp_s[0][0], m[3][k] = v->lp_s[0][1];
+        m[4][k] = v->peq_gk, m[5][k] = v->peq_a1, m[6][k] = v->peq_a2, m[7][k] = v->peq_a3, m[8][k] = v->peq_s[0], m[9][k] = v->peq_s[1];
+        m[10][k] = j[k].shelf, m[11][k] = v->px[0], m[12][k] = v->lp[0];
+    }
+    for (; k < 4; k++) memset(x[k], 0, frames * sizeof **x);
+    cut = _mm_loadu_ps(m[0]), q = _mm_loadu_ps(m[1]), band = _mm_loadu_ps(m[2]), low = _mm_loadu_ps(m[3]);
+    gk = _mm_loadu_ps(m[4]), a1 = _mm_loadu_ps(m[5]), a2 = _mm_loadu_ps(m[6]), a3 = _mm_loadu_ps(m[7]);
+    s0 = _mm_loadu_ps(m[8]), s1 = _mm_loadu_ps(m[9]), g = _mm_loadu_ps(m[10]), px = _mm_loadu_ps(m[11]), lp = _mm_loadu_ps(m[12]);
+    for (i = 0; i < frames; i += 4) {
+        __m128 f[4];
+        for (k = 0; k < 4; k++) f[k] = _mm_loadu_ps(x[k] + i);
+        _MM_TRANSPOSE4_PS(f[0], f[1], f[2], f[3]);
+        for (k = 0; k < 4; k++) {
+            __m128 y = f[k];
+            if (kind & 1) {
+                band = _mm_add_ps(band, _mm_mul_ps(cut, _mm_sub_ps(_mm_sub_ps(y, low), _mm_mul_ps(q, band))));
+                low = _mm_add_ps(low, _mm_mul_ps(cut, band));
+                y = low;
+            }
+            if (kind & 2) {
+                __m128 v3 = _mm_sub_ps(y, s1);
+                __m128 v1 = _mm_add_ps(_mm_mul_ps(a1, s0), _mm_mul_ps(a2, v3));
+                __m128 v2 = _mm_add_ps(s1, _mm_add_ps(_mm_mul_ps(a2, s0), _mm_mul_ps(a3, v3)));
+                s0 = _mm_sub_ps(_mm_mul_ps(two, v1), s0), s1 = _mm_sub_ps(_mm_mul_ps(two, v2), s1);
+                y = _mm_add_ps(y, _mm_mul_ps(gk, v1));
+            }
+            if (kind & 4) {
+                lp = _mm_add_ps(_mm_mul_ps(sb, _mm_add_ps(y, px)), _mm_mul_ps(sc, lp));
+                px = y;
+                y = _mm_add_ps(lp, _mm_mul_ps(g, _mm_sub_ps(y, lp)));
+            }
+            f[k] = y;
+        }
+        _MM_TRANSPOSE4_PS(f[0], f[1], f[2], f[3]);
+        for (k = 0; k < 4; k++) _mm_storeu_ps(x[k] + i, f[k]);
+    }
+    _mm_storeu_ps(m[2], band), _mm_storeu_ps(m[3], low), _mm_storeu_ps(m[8], s0), _mm_storeu_ps(m[9], s1);
+    _mm_storeu_ps(m[11], px), _mm_storeu_ps(m[12], lp);
+#define SMALL(x) (fabsf(x) < 1e-20f ? 0 : (x))
+    for (k = 0; k < n; k++) {
+        Voice *v = j[k].v;
+        if (kind & 1) v->lp_s[0][0] = SMALL(m[2][k]), v->lp_s[0][1] = SMALL(m[3][k]);
+        if (kind & 2) v->peq_s[0] = SMALL(m[8][k]), v->peq_s[1] = SMALL(m[9][k]);
+        if (kind & 4) v->px[0] = m[11][k], v->lp[0] = SMALL(m[12][k]);
+        light_out(v, x[k], &j[k].G, frames);
+    }
+#undef SMALL
+    g_njob[kind] = 0;
+}
+
+/* One mono buffer's period (at most BLOCK frames, a multiple of 4). */
+static void light_job(Voice *v, uint32_t frames, const Gains *G, float shelf, uint32_t data, double dt, uint32_t stop,
+                      uint32_t lstart, uint32_t lend, int silent)
+{
+    const int kind = (v->lpf ? 1 : 0) | (v->peq ? 2 : 0) | (shelf < 1 ? 4 : 0);
+    float *x = g_job_x[kind][g_njob[kind]];
+    uint32_t done = voice_line(v, data, dt, stop, lstart, lend, silent, x, NULL, frames);
+    v->age++;
+    if (silent || !done) return;
+    memset(x + done, 0, (frames - done) * sizeof *x);
+    if (!kind) {
+        light_out(v, x, G, frames);
+        return;
+    }
+    g_job[kind][g_njob[kind]].v = v, g_job[kind][g_njob[kind]].G = *G, g_job[kind][g_njob[kind]].shelf = shelf;
+    if (++g_njob[kind] == 4) light_flush(kind, frames);
+}
+
+/* Masking: looping voices (distant engines and tyres) that together stay this
+ * far under the mix are not mixed. FZ_DSOUND_MASK=<dB> (default 40; 0: off).
+ * The level counts the sound's own power and the gains the title set. */
+static void light_begin(void)
+{
+    static float share = -1;
+    float sum[64], total = 0, gone = 0, p;
+    int i, b, cut;
+    if (share < 0) {
+        const char *e = getenv("FZ_DSOUND_MASK");
+        float db = e && *e ? (float)atof(e) : 40.0f;
+        share = db > 0 ? powf(10, -db / 10) : 0;
+    }
+    memset(sum, 0, sizeof sum);
+#define POWER_BIN(p) ((int)(((union { float f; uint32_t u; }){p}.u >> 23) & 255) - 84) /* a bin per 3 dB, from 2^-43 */
+    for (i = 0; i < MAX_VOICES; i++) {
+        const Voice *v = &g_voices[i];
+        if (!g_hot[i] || !v->playing || !v->heard) continue;
+        p = v->src * v->want, total += p, b = POWER_BIN(p);
+        sum[b < 0 ? 0 : b > 63 ? 63 : b] += p;
+    }
+    for (cut = 0; cut < 64 && gone + sum[cut] <= total * share; cut++) gone += sum[cut];
+    for (i = 0; i < MAX_VOICES; i++) {
+        Voice *v = &g_voices[i];
+        if (!g_hot[i]) continue;
+        b = POWER_BIN(v->src * v->want);
+        v->masked = share > 0 && total > 0 && v->kind != K_STREAM && v->looping && v->heard && v->age > 16 && b < cut;
+    }
+#undef POWER_BIN
+}
+
+/* The period's directions into the output. */
+static void light_end(float *out, uint32_t frames)
+{
+    static float ear[2][BLOCK + 4], far_in[31 + BLOCK + 8];
+    uint32_t i;
+    int k, c;
+    for (k = 1; k < 8; k++) light_flush(k, frames);
+    for (k = 0; k < MAX_DIRS; k++) {
+        DirBus *b = &g_dir[k];
+        if (!b->key) continue;
+        {
+            const int far_ = b->itd < 0, d = (int)fabsf(b->itd);
+            const float f = fabsf(b->itd) - d, *from = b->in[far_] + DIR_HIST - 31 - d;
+            dir_fir(b->tap[!far_], b->in[!far_] + DIR_HIST, ear[!far_], frames);
+            if (f > 0) {
+                const __m128 f1 = _mm_set1_ps(f), f0 = _mm_set1_ps(1 - f);
+                for (i = 0; i < 31 + frames; i += 4)
+                    _mm_storeu_ps(far_in + i, _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(from + i), f0), _mm_mul_ps(_mm_loadu_ps(from + i - 1), f1)));
+                from = far_in;
+            }
+            dir_fir(b->tap[far_], from + 31, ear[far_], frames);
+        }
+        for (c = 0; c < 2; c++)
+            for (i = 0; i < frames; i += 4)
+                _mm_storeu_ps(g_dry[c] + i, _mm_add_ps(_mm_loadu_ps(g_dry[c] + i), _mm_loadu_ps(ear[c] + i)));
+        g_dry_fed = 1, g_dirs_run++;
+        if (!b->fed) { /* it has rung out */
+            b->key = 0;
+            continue;
+        }
+        b->fed = 0;
+        for (c = 0; c < 2; c++) {
+            memmove(b->in[c], b->in[c] + frames, DIR_HIST * sizeof(float));
+            memset(b->in[c] + DIR_HIST, 0, (BLOCK + 4) * sizeof(float));
+        }
+    }
+    if (!g_dry_fed) return;
+    for (i = 0; i < frames; i++) out[2 * i] += g_dry[0][i], out[2 * i + 1] += g_dry[1][i];
+    memset(g_dry, 0, sizeof g_dry);
+    g_dry_fed = 0;
+}
+
 static uint32_t g_mixed, g_mixed_silent; /* voice periods mixed, and of them silent, since the last cost line */
 static void mix_buffer_light(Voice *v, float *out, uint32_t frames, Gains *G, float g, uint32_t data, uint32_t end,
                              uint32_t lstart, uint32_t lend)
 {
     const double dt = step(v);
-    const int mono = v->channels == 1, adpcm = v->tag == WAVE_FORMAT_XBOX_ADPCM;
+    const int mono = v->channels == 1;
     const int silent = G->g[0] < SILENT_GAIN && G->g[1] < SILENT_GAIN && v->last_g[0] < SILENT_GAIN && v->last_g[1] < SILENT_GAIN;
     uint32_t stop = v->looping ? lend : end;
     g_mixed_silent += silent;
+    if (dir_shared(v) && frames <= BLOCK) {
+        light_job(v, frames, G, g, data, dt, stop, lstart, lend, silent);
+        return;
+    }
     while (frames) {
         float a[BLOCK + 4], b[BLOCK + 4], *l = a, *r = mono ? a : b;
         uint32_t chunk = frames < BLOCK ? frames : BLOCK, done = 0, i;
-        while (done < chunk) { /* the resampled voice */
-            uint32_t n, run = 0;
-            if (v->pos >= stop) {
-                if (!v->looping) {
-                    v->playing = 0, v->pos = 0;
-                    break;
-                }
-                v->pos = lstart + fmod(v->pos - lstart, lend - lstart);
-            }
-            if (silent) { /* no sound: to the end of the chunk or of the sound */
-                double left = (stop - v->pos) / dt;
-                run = left < chunk - done ? (uint32_t)left + 1 : chunk - done;
-                v->pos += run * dt, done += run;
-                continue;
-            }
-            if (mono && adpcm && stop - v->pos > 2) { /* as far as both neighbours lie before the end */
-                double left = (stop - 2 - v->pos) / dt;
-                run = left < chunk - done ? (uint32_t)left : chunk - done;
-                if (run) {
-                    resample_adpcm(v, data, dt, l + done, run);
-                    v->pos += run * dt, done += run;
-                    continue;
-                }
-            }
-            { /* any format, and the frames around a sound's end */
-                float f, l0, r0, l1, r1;
-                uint32_t n1;
-                n = (uint32_t)v->pos, n1 = n + 1 < stop ? n + 1 : v->looping ? lstart : n;
-                f = (float)(v->pos - n);
-                fetch(v, data, n, &l0, &r0);
-                fetch(v, data, n1, &l1, &r1);
-                l[done] = l0 + (l1 - l0) * f;
-                if (!mono) r[done] = r0 + (r1 - r0) * f;
-                v->pos += dt, done++;
-            }
-        }
+        done = voice_line(v, data, dt, stop, lstart, lend, silent, l, mono ? NULL : r, chunk);
         chunk = done;
         if (!chunk) return;
         if (silent) {
@@ -1183,6 +1491,7 @@ static void tail(Voice *v)
         memset(out, 0, 2 * n * sizeof *out);
         memset(sends, 0, SENDS * n * sizeof *sends);
         v->fading = 2;
+        if (v->dir_key) direction(v); /* it leaves the filter it shared: its own, from nothing (the shared one rings out) */
         mix_buffer(v, out, n, fx ? sends : NULL);
         v->fading = 0, v->playing = 1, v->pos = pos;
         for (k = 0; k < n; k++, c *= dc) {
@@ -1343,6 +1652,7 @@ static void mix_part(float *out, uint32_t frames)
     memset(out, 0, (size_t)frames * 2 * sizeof *out);
     if (fx) memset(sends, 0, frames * SENDS * sizeof *sends);
     LOCK();
+    if (!fx) light_begin();
     for (i = 0; i < MAX_VOICES; i++) {
         Voice *v = &g_voices[i];
         if (!g_hot[i]) continue;
@@ -1361,6 +1671,7 @@ static void mix_part(float *out, uint32_t frames)
         trace(v, now);
         if (v->fading) v->fading = v->heard = 0;
     }
+    if (!fx) light_end(out, frames);
     for (k = 0; k < frames && g_tail_left; k++, g_tail_left--, g_tail_at = (g_tail_at + 1) & (TAIL_FRAMES - 1)) {
         float *t = g_tail + 2 * g_tail_at, *ts = g_tail_sends + SENDS * g_tail_at;
         int j;
@@ -1447,9 +1758,9 @@ static DWORD WINAPI out_thread(void *arg)
             QueryPerformanceCounter(&e);
             spent += e.QuadPart - t.QuadPart;
             if (++periods == 10 * AUDIO_RATE / PERIOD) {
-                fprintf(stderr, "[DSOUND] 10 s of sound mixed in %.0f ms (wall); %.1f voices at a time, %.1f of them silent\n",
-                        spent * 1e3 / f.QuadPart, (double)g_mixed / periods, (double)g_mixed_silent / periods);
-                spent = 0, periods = g_mixed = g_mixed_silent = 0;
+                fprintf(stderr, "[DSOUND] 10 s of sound mixed in %.0f ms (wall); %.1f voices at a time, %.1f of them silent or masked, %.1f directions\n",
+                        spent * 1e3 / f.QuadPart, (double)g_mixed / periods, (double)g_mixed_silent / periods, (double)g_dirs_run / periods);
+                spent = 0, periods = g_mixed = g_mixed_silent = g_dirs_run = 0;
             }
         }
         for (i = 0; i < 2 * PERIOD; i++) {
