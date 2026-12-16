@@ -67,6 +67,7 @@
 #include "dsound_hle.h"
 #include "apu_xaudio2.h"
 #include "apu_wav.h"
+#include "apu_fx.h"
 
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment); /* kernel/xbox_memory_layout.h */
 
@@ -225,7 +226,7 @@ static const int g_ap_len[4] = {605, 480, 371, 245};
 /* Two I3DL2 reverbs, as in the title's effects image: both read the I3DL2
  * send (through a splitter, gain 1 each), and four 2x1 mixers (effects 5..8,
  * one per speaker) add reverb A (input 0) and reverb B (input 1) before the
- * crosstalk effect folds them into the front pair (x0.707). The title
+ * crosstalk effect folds them into the front pair. The title
  * crossfades the two with the mixers' gains (IDirectSound_SetEffectData,
  * offsets 0x20/0x24) and sets each reverb with XAudioSetEffectData (effects
  * 2 and 3, an I3DL2 listener); SetI3DL2Listener sets A. Read from the
@@ -333,28 +334,38 @@ static void fx_init(void)
     }
 }
 
-/* the stereo mix and its reverb sends -> the enhanced mix */
+/* One frame of sends: the reverb's left and right, then the 3D voices' own
+ * left and right (mix bins 6 and 7), which reach the speakers through the
+ * title's crosstalk effect. FZ_DSOUND_XTALK=0: without its filters. */
+#define SENDS 4
+static int g_xtalk = 1;
+
+/* the stereo mix and its sends -> the enhanced mix */
 static void fx_process(float *out, const float *send, uint32_t frames)
 {
     uint32_t i;
     int k;
     float ra = g_rv[0].in * 0.015f, rb = g_rv[1].in * 0.015f;
-    float al = g_mix[0][0] * 0.70710678f, ar = g_mix[1][0] * 0.70710678f; /* crosstalk's front gain */
+    float al = g_mix[0][0] * 0.70710678f, ar = g_mix[1][0] * 0.70710678f; /* crosstalk's broadband gain */
     float bl = g_mix[0][1] * 0.70710678f, br = g_mix[1][1] * 0.70710678f;
+    static ApuFxXtalk xtalk;
     if (!g_fx_on) return;
+    if (g_xtalk) al *= 1.41421356f, ar *= 1.41421356f, bl *= 1.41421356f, br *= 1.41421356f;
     if (al == 0 && ar == 0) ra = 0;
     if (bl == 0 && br == 0) rb = 0;
     for (i = 0; i < frames; i++) {
         float *o = out + (size_t)i * 2;
-        float in = send[2 * i] + send[2 * i + 1];
+        float in = send[SENDS * i] + send[SENDS * i + 1], x = send[SENDS * i + 2], y = send[SENDS * i + 3];
         if (ra > 0) {
             float l = reverb_side(&g_rv[0], 0, in * ra), r = reverb_side(&g_rv[0], 1, in * ra);
-            o[0] += al * l, o[1] += ar * r;
+            x += al * l, y += ar * r;
         }
         if (rb > 0) {
             float l = reverb_side(&g_rv[1], 0, in * rb), r = reverb_side(&g_rv[1], 1, in * rb);
-            o[0] += bl * l, o[1] += br * r;
+            x += bl * l, y += br * r;
         }
+        if (g_xtalk) apu_fx_xtalk(&xtalk, &x, &y);
+        o[0] += x, o[1] += y;
         if (g_tone) {
             float m = (o[0] + o[1]) * 0.5f, s = (o[0] - o[1]) * 0.5f * 1.25f; /* a quarter wider */
             o[0] = m + s, o[1] = m - s;
@@ -849,7 +860,10 @@ static void emit(Voice *v, float *out, float l, float r, Gains *G, float g, floa
         r = yr + g * (r - yr);
     }
     if (send) send[0] += G->send * l, send[1] += G->send * r;
-    if (v->dir_on) dir_run(v, v->channels == 1 ? l : 0.5f * (l + r), &l, &r);
+    if (v->dir_on) {
+        dir_run(v, v->channels == 1 ? l : 0.5f * (l + r), &l, &r);
+        if (send) out = send + 2;
+    }
     out[0] += G->g[0] * l;
     out[1] += G->g[1] * r;
     v->energy += (G->g[0] * l) * (G->g[0] * l) + (G->g[1] * r) * (G->g[1] * r);
@@ -898,7 +912,7 @@ static void mix_buffer_hq(Voice *v, float *out, uint32_t frames, Gains *G, float
             n = (long)v->pos;
             h = fx_taps(cut, v->pos - n), s = src + 2 * (n - (FX_TAPS / 2 - 1) - base);
             for (t = 0; t < FX_TAPS; t++) l += h[t] * s[2 * t], r += h[t] * s[2 * t + 1];
-            emit(v, out + (size_t)2 * done, l, r, G, a, send ? send + 2 * done : NULL);
+            emit(v, out + (size_t)2 * done, l, r, G, a, send ? send + SENDS * done : NULL);
             v->pos += dt;
         }
     }
@@ -945,7 +959,7 @@ static void mix_buffer(Voice *v, float *out, uint32_t frames, float *send)
         f = (float)(v->pos - n);
         fetch(v, data, n, &l0, &r0);
         fetch(v, data, n1, &l1, &r1);
-        emit(v, out + 2 * i, l0 + (l1 - l0) * f, r0 + (r1 - r0) * f, &G, a, send ? send + 2 * i : NULL);
+        emit(v, out + 2 * i, l0 + (l1 - l0) * f, r0 + (r1 - r0) * f, &G, a, send ? send + SENDS * i : NULL);
         v->pos += dt;
     }
 }
@@ -956,25 +970,25 @@ static void mix_buffer(Voice *v, float *out, uint32_t frames, float *send)
  * voice to another sound at once (new data, region and format), and the old
  * sound can no longer be read by then. Lock held. */
 #define TAIL_FRAMES 4096 /* a ring; a power of two */
-static float g_tail[2 * TAIL_FRAMES], g_tail_sends[2 * TAIL_FRAMES];
+static float g_tail[2 * TAIL_FRAMES], g_tail_sends[SENDS * TAIL_FRAMES];
 static uint32_t g_tail_at, g_tail_left; /* the mixer's place in it, frames still to play */
 static void tail(Voice *v)
 {
-    static float out[2 * TAIL_FRAMES], sends[2 * TAIL_FRAMES];
+    static float out[2 * TAIL_FRAMES], sends[SENDS * TAIL_FRAMES];
     if (v && v->kind != K_STREAM && v->playing && !v->paused && v->heard) {
         double pos = v->pos; /* a Play that resumes it goes on from here */
         uint32_t n = v->release < 256 ? 256 : v->release > TAIL_FRAMES ? TAIL_FRAMES : v->release, k;
         float c = 1, dc = expf(-6.91f / n);
         int fx = fx_enabled();
         memset(out, 0, 2 * n * sizeof *out);
-        memset(sends, 0, 2 * n * sizeof *sends);
+        memset(sends, 0, SENDS * n * sizeof *sends);
         v->fading = 2;
         mix_buffer(v, out, n, fx ? sends : NULL);
         v->fading = 0, v->playing = 1, v->pos = pos;
         for (k = 0; k < n; k++, c *= dc) {
-            uint32_t at = 2 * ((g_tail_at + k) & (TAIL_FRAMES - 1));
+            uint32_t at = 2 * ((g_tail_at + k) & (TAIL_FRAMES - 1)), j;
             g_tail[at] += c * out[2 * k], g_tail[at + 1] += c * out[2 * k + 1];
-            g_tail_sends[at] += c * sends[2 * k], g_tail_sends[at + 1] += c * sends[2 * k + 1];
+            for (j = 0; j < SENDS; j++) g_tail_sends[SENDS / 2 * at + j] += c * sends[SENDS * k + j];
         }
         if (g_tail_left < n) g_tail_left = n;
     }
@@ -1029,7 +1043,7 @@ static void mix_stream(Voice *v, float *out, uint32_t frames, float *send)
             if (next >= 0 && to_frames(v, g_pending[next].pkt[P_SIZE])) data = g_pending[next].pkt[P_DATA], n1 = 0;
         }
         fetch(v, data, n1, &l1, &r1);
-        emit(v, out + 2 * i, l0 + (l1 - l0) * f, r0 + (r1 - r0) * f, &G, a, send ? send + 2 * i : NULL);
+        emit(v, out + 2 * i, l0 + (l1 - l0) * f, r0 + (r1 - r0) * f, &G, a, send ? send + SENDS * i : NULL);
         v->pos += dt;
         i++;
     }
@@ -1122,12 +1136,12 @@ static void trace(const Voice *v, uint32_t frame)
 /* frames of interleaved stereo floats */
 static void mix_part(float *out, uint32_t frames)
 {
-    static float sends[2 * 4096];
+    static float sends[SENDS * 4096];
     static uint32_t now;
     int fx = fx_enabled(), i;
     uint32_t k;
     memset(out, 0, (size_t)frames * 2 * sizeof *out);
-    if (fx) memset(sends, 0, frames * 2 * sizeof *sends);
+    if (fx) memset(sends, 0, frames * SENDS * sizeof *sends);
     LOCK();
     for (i = 0; i < MAX_VOICES; i++) {
         Voice *v = &g_voices[i];
@@ -1145,10 +1159,14 @@ static void mix_part(float *out, uint32_t frames)
         if (v->fading) v->fading = v->heard = 0;
     }
     for (k = 0; k < frames && g_tail_left; k++, g_tail_left--, g_tail_at = (g_tail_at + 1) & (TAIL_FRAMES - 1)) {
-        float *t = g_tail + 2 * g_tail_at, *ts = g_tail_sends + 2 * g_tail_at;
+        float *t = g_tail + 2 * g_tail_at, *ts = g_tail_sends + SENDS * g_tail_at;
+        int j;
         out[2 * k] += t[0], out[2 * k + 1] += t[1];
-        if (fx) sends[2 * k] += ts[0], sends[2 * k + 1] += ts[1];
-        t[0] = t[1] = ts[0] = ts[1] = 0;
+        for (j = 0; j < SENDS; j++) {
+            if (fx) sends[SENDS * k + j] += ts[j];
+            ts[j] = 0;
+        }
+        t[0] = t[1] = 0;
     }
     now += frames;
     voices_report(frames);
@@ -1288,6 +1306,8 @@ static BOOL CALLBACK init_once(PINIT_ONCE once, PVOID p, PVOID *ctx)
     fx_init();
     mixer_selftest();
     g_fx_on = !(e && *e == '0');
+    e = getenv("FZ_DSOUND_XTALK");
+    g_xtalk = !(e && *e == '0');
     e = getenv("FZ_DSOUND_TONE");
     g_tone = e && *e == '1';
     InitializeCriticalSection(&g_lock);
