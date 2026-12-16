@@ -439,6 +439,11 @@ typedef struct {
     double vd_pitch;       /* Doppler, as a rate factor */
 } Voice;
 static Voice g_voices[MAX_VOICES];
+/* Voices that may be sounding: set where one starts, cleared by the mixer when
+ * it finds it silent. A race has 1,100 voices of 3 KB, some 60 of them playing:
+ * looking at each every period was a cache miss apiece. Lock held. */
+static uint8_t g_hot[MAX_VOICES];
+#define HOT(v) (g_hot[(v) - g_voices] = 1)
 static CRITICAL_SECTION g_lock;
 #define LOCK() EnterCriticalSection(&g_lock)
 #define UNLOCK() LeaveCriticalSection(&g_lock)
@@ -919,6 +924,217 @@ static void mix_buffer_hq(Voice *v, float *out, uint32_t frames, Gains *G, float
     }
 }
 
+/* ---- the light path: a buffer mixed in blocks ------------------------------
+ * The same sound as fetch + emit a frame at a time, each step over the whole
+ * block: positions in fixed point (a double turned into an integer is a C
+ * library call on a processor without SSE2, and there were four a frame), a
+ * block of ADPCM looked up once and not twice a frame, and the direction
+ * filter's fractional delay applied to its input, so the far ear takes one
+ * run of taps instead of two. */
+#define BLOCK 256
+
+static const int16_t *adpcm_at(Voice *v, uint32_t block, int ch)
+{
+    int k = v->cache_addr[0] == block ? 0 : v->cache_addr[1] == block ? 1 : -1;
+    if (k < 0) {
+        k = v->cache_next, v->cache_next ^= 1;
+        adpcm_block(HOSTP(block), ch, v->cache[k]);
+        v->cache_addr[k] = block;
+    }
+    return v->cache[k];
+}
+
+/* frames of a mono ADPCM sound from v->pos, each with its next one inside the sound */
+static void resample_adpcm(Voice *v, uint32_t data, double dt, float *x, uint32_t frames)
+{
+    const float scale = 1.0f / 32768.0f, frac = 1.0f / 4294967296.0f;
+    uint64_t pos = (uint64_t)(v->pos * 4294967296.0), step_ = (uint64_t)(dt * 4294967296.0);
+    uint32_t i, at = ~0u;
+    const int16_t *pcm = NULL;
+    int16_t buf[ADPCM_FRAMES + 1];
+    for (i = 0; i < frames; i++, pos += step_) {
+        uint32_t n = (uint32_t)(pos >> 32), k = n % ADPCM_FRAMES;
+        float a, b;
+        if (n / ADPCM_FRAMES != at) {
+            at = n / ADPCM_FRAMES;
+            pcm = adpcm_at(v, data + at * v->align, 1);
+            memcpy(buf, pcm, ADPCM_FRAMES * sizeof *buf);
+            /* the frame after the block's last: its neighbour's first, which its header holds */
+            buf[ADPCM_FRAMES] = (int16_t)MEM16(data + (at + 1) * v->align);
+        }
+        a = buf[k], b = buf[k + 1];
+        x[i] = (a + (b - a) * ((float)(int32_t)((uint32_t)pos >> 1) * (2 * frac))) * scale;
+    }
+}
+
+/* y[i] = the taps h over x[i - 31 .. i], newest last, four frames at a time */
+static void dir_fir(const float *h, const float *x, float *y, uint32_t frames)
+{
+    uint32_t i, k;
+    for (i = 0; i < frames; i += 4) {
+        __m128 a = _mm_setzero_ps(), b = a;
+        for (k = 1; k < 31; k += 2) {
+            a = _mm_add_ps(a, _mm_mul_ps(_mm_load1_ps(h + k), _mm_loadu_ps(x + i + k - 31)));
+            b = _mm_add_ps(b, _mm_mul_ps(_mm_load1_ps(h + k + 1), _mm_loadu_ps(x + i + k - 30)));
+        }
+        a = _mm_add_ps(a, _mm_mul_ps(_mm_load1_ps(h + 31), _mm_loadu_ps(x + i)));
+        _mm_storeu_ps(y + i, _mm_add_ps(a, b));
+    }
+}
+
+/* dir_run for a block: x is the voice, l and r the ears. dir_hist holds its
+ * last DIR_HIST frames, oldest first. */
+static void dir_block(Voice *v, const float *x, float *l, float *r, uint32_t frames)
+{
+    float line[DIR_HIST + BLOCK + 4], far_in[31 + 16 + 4], tmp[2][20];
+    const __m128 k = _mm_set1_ps(0.149f);
+    uint32_t at, n, i;
+    int c;
+    memcpy(line, v->dir_hist, DIR_HIST * sizeof *line);
+    memcpy(line + DIR_HIST, x, frames * sizeof *line);
+    memset(line + DIR_HIST + frames, 0, 4 * sizeof *line);
+    for (at = 0; at < frames; at += n) {
+        const float *in = line + DIR_HIST + at, *from;
+        float t, f;
+        int far_, d;
+        n = 16 - (v->dir_step & 15);
+        if (n > frames - at) n = frames - at;
+        if ((v->dir_step & 15) == 0) { /* toward the target over ~2 ms, so a moving voice does not click */
+            for (c = 0; c < 2; c++)
+                for (i = 0; i < 32; i += 4) {
+                    __m128 cur = _mm_loadu_ps(v->dir_cur[c] + i);
+                    _mm_storeu_ps(v->dir_cur[c] + i, _mm_add_ps(cur, _mm_mul_ps(k, _mm_sub_ps(_mm_loadu_ps(v->dir_tar[c] + i), cur))));
+                }
+            v->dir_itd += 0.149f * (v->dir_itd_tar - v->dir_itd);
+        }
+        v->dir_step += n;
+        far_ = v->dir_itd < 0, t = fabsf(v->dir_itd), d = (int)t, f = t - d;
+        dir_fir(v->dir_cur[!far_], in, tmp[!far_], n);
+        from = in - 31 - d;
+        if (f > 0) {
+            const __m128 f1 = _mm_set1_ps(f), f0 = _mm_set1_ps(1 - f);
+            for (i = 0; i < 31 + n; i += 4)
+                _mm_storeu_ps(far_in + i, _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(from + i), f0), _mm_mul_ps(_mm_loadu_ps(from + i - 1), f1)));
+            from = far_in;
+        }
+        dir_fir(v->dir_cur[far_], from + 31, tmp[far_], n);
+        memcpy(l + at, tmp[0], n * sizeof *l);
+        memcpy(r + at, tmp[1], n * sizeof *r);
+    }
+    memcpy(v->dir_hist, line + frames, DIR_HIST * sizeof *line);
+}
+
+/* Gains under this at both ends of a period (-96 dB, half a step of 16 bits)
+ * are silence: the voice only moves on. */
+#define SILENT_GAIN 1.6e-5f
+
+static uint32_t g_mixed, g_mixed_silent; /* voice periods mixed, and of them silent, since the last cost line */
+static void mix_buffer_light(Voice *v, float *out, uint32_t frames, Gains *G, float g, uint32_t data, uint32_t end,
+                             uint32_t lstart, uint32_t lend)
+{
+    const double dt = step(v);
+    const int mono = v->channels == 1, adpcm = v->tag == WAVE_FORMAT_XBOX_ADPCM;
+    const int silent = G->g[0] < SILENT_GAIN && G->g[1] < SILENT_GAIN && v->last_g[0] < SILENT_GAIN && v->last_g[1] < SILENT_GAIN;
+    uint32_t stop = v->looping ? lend : end;
+    g_mixed_silent += silent;
+    while (frames) {
+        float a[BLOCK + 4], b[BLOCK + 4], *l = a, *r = mono ? a : b;
+        uint32_t chunk = frames < BLOCK ? frames : BLOCK, done = 0, i;
+        while (done < chunk) { /* the resampled voice */
+            uint32_t n, run = 0;
+            if (v->pos >= stop) {
+                if (!v->looping) {
+                    v->playing = 0, v->pos = 0;
+                    break;
+                }
+                v->pos = lstart + fmod(v->pos - lstart, lend - lstart);
+            }
+            if (silent) { /* no sound: to the end of the chunk or of the sound */
+                double left = (stop - v->pos) / dt;
+                run = left < chunk - done ? (uint32_t)left + 1 : chunk - done;
+                v->pos += run * dt, done += run;
+                continue;
+            }
+            if (mono && adpcm && stop - v->pos > 2) { /* as far as both neighbours lie before the end */
+                double left = (stop - 2 - v->pos) / dt;
+                run = left < chunk - done ? (uint32_t)left : chunk - done;
+                if (run) {
+                    resample_adpcm(v, data, dt, l + done, run);
+                    v->pos += run * dt, done += run;
+                    continue;
+                }
+            }
+            { /* any format, and the frames around a sound's end */
+                float f, l0, r0, l1, r1;
+                uint32_t n1;
+                n = (uint32_t)v->pos, n1 = n + 1 < stop ? n + 1 : v->looping ? lstart : n;
+                f = (float)(v->pos - n);
+                fetch(v, data, n, &l0, &r0);
+                fetch(v, data, n1, &l1, &r1);
+                l[done] = l0 + (l1 - l0) * f;
+                if (!mono) r[done] = r0 + (r1 - r0) * f;
+                v->pos += dt, done++;
+            }
+        }
+        chunk = done;
+        if (!chunk) return;
+        if (silent) {
+            G->g[0] += G->dg[0] * chunk, G->g[1] += G->dg[1] * chunk;
+            if (!v->playing) return;
+            out += 2 * chunk, frames -= chunk;
+            continue;
+        }
+        if (v->lpf) {
+            int c;
+            for (c = 0; c < (mono ? 1 : 2); c++) {
+                float *x = c ? r : l, band = v->lp_s[c][0], low = v->lp_s[c][1];
+                const float cut = v->lp_f[c], q = v->lp_q[c];
+                for (i = 0; i < chunk; i++) {
+                    band += cut * (x[i] - low - q * band);
+                    low += cut * band;
+                    x[i] = low;
+                }
+                v->lp_s[c][0] = fabsf(band) < 1e-20f ? 0 : band, v->lp_s[c][1] = fabsf(low) < 1e-20f ? 0 : low;
+            }
+        }
+        if (v->peq) {
+            for (i = 0; i < chunk; i++) l[i] = peq_run(v, l[i]);
+            r = l;
+        }
+        if (g < 1) {
+            int c;
+            for (c = 0; c < (r == l ? 1 : 2); c++) {
+                float *x = c ? r : l, px = v->px[c], lp = v->lp[c];
+                for (i = 0; i < chunk; i++) {
+                    lp = SHELF_B * (x[i] + px) + SHELF_C * lp;
+                    px = x[i];
+                    x[i] = lp + g * (x[i] - lp);
+                }
+                v->px[c] = px, v->lp[c] = fabsf(lp) < 1e-20f ? 0 : lp;
+            }
+        }
+        if (v->dir_on) {
+            float in[BLOCK + 4];
+            for (i = 0; i < chunk; i++) in[i] = r == l ? l[i] : 0.5f * (l[i] + r[i]);
+            l = a, r = b;
+            dir_block(v, in, l, r, chunk);
+        }
+        {
+            float gl = G->g[0], gr = G->g[1], e = 0;
+            const float dl = G->dg[0], dr = G->dg[1];
+            for (i = 0; i < chunk; i++) {
+                float yl = gl * l[i], yr = gr * r[i];
+                out[2 * i] += yl, out[2 * i + 1] += yr;
+                e += yl * yl + yr * yr;
+                gl += dl, gr += dr;
+            }
+            G->g[0] = gl, G->g[1] = gr, v->energy += e;
+        }
+        if (!v->playing) return;
+        out += 2 * chunk, frames -= chunk;
+    }
+}
+
 /* The play region is the sound: positions and loop offsets count from its
  * start, which is also where its ADPCM blocks begin (XACT plays wave-bank
  * entries as regions of the whole bank). */
@@ -926,7 +1142,7 @@ static void mix_buffer(Voice *v, float *out, uint32_t frames, float *send)
 {
     uint32_t data = MEM32(v->obj + O_DATA), size = MEM32(v->obj + O_SIZE), skip = v->region_start < size ? v->region_start : 0;
     uint32_t avail = size - skip, end = to_frames(v, v->region_len && v->region_len < avail ? v->region_len : avail);
-    uint32_t start = 0, lstart, lend, i;
+    uint32_t start = 0, lstart, lend;
     double dt;
     float a;
     Gains G;
@@ -945,24 +1161,7 @@ static void mix_buffer(Voice *v, float *out, uint32_t frames, float *send)
         mix_buffer_hq(v, out, frames, &G, a, send, data, end, lstart, lend);
         return;
     }
-    for (i = 0; i < frames; i++) {
-        uint32_t stop = v->looping ? lend : end, n, n1;
-        float f, l0, r0, l1, r1;
-        if (v->pos >= stop) {
-            if (!v->looping) {
-                v->playing = 0;
-                v->pos = start;
-                return;
-            }
-            v->pos = lstart + fmod(v->pos - lstart, lend - lstart);
-        }
-        n = (uint32_t)v->pos, n1 = n + 1 < stop ? n + 1 : v->looping ? lstart : n;
-        f = (float)(v->pos - n);
-        fetch(v, data, n, &l0, &r0);
-        fetch(v, data, n1, &l1, &r1);
-        emit(v, out + 2 * i, l0 + (l1 - l0) * f, r0 + (r1 - r0) * f, &G, a, send ? send + SENDS * i : NULL);
-        v->pos += dt;
-    }
+    mix_buffer_light(v, out, frames, &G, a, data, end, lstart, lend);
 }
 
 /* The end of a buffer's sound: its release, from its last gains down to
@@ -1146,6 +1345,7 @@ static void mix_part(float *out, uint32_t frames)
     LOCK();
     for (i = 0; i < MAX_VOICES; i++) {
         Voice *v = &g_voices[i];
+        if (!g_hot[i]) continue;
         if (v->obj && v->kind == K_STREAM && (!v->paused || (v->fading && v->heard))) {
             v->fading = v->paused;
             mix_stream(v, out, frames, fx ? sends : NULL);
@@ -1154,8 +1354,10 @@ static void mix_part(float *out, uint32_t frames)
             if (!v->playing) v->heard = 0;
         } else {
             v->heard = v->fading = 0;
+            g_hot[i] = 0;
             continue;
         }
+        g_mixed++;
         trace(v, now);
         if (v->fading) v->fading = v->heard = 0;
     }
@@ -1212,6 +1414,7 @@ static DWORD WINAPI out_thread(void *arg)
     SetThreadDescription(GetCurrentThread(), L"dsound-mixer");
 #endif
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON); /* filters fading into denormals cost more than sound */
     have_dev = xa2_init();
     if (have_dev) xa2_pacing_marks(xa2_get_buffer_size(), xa2_get_buffer_count(), PERIOD, &low, &high);
     fprintf(stderr, "[DSOUND] mixer up: %s, %d..%d frames queued, enhanced audio %s\n",
@@ -1235,7 +1438,20 @@ static DWORD WINAPI out_thread(void *arg)
                 continue;
             }
         }
+        QueryPerformanceCounter(&t);
         mix_part(mixbuf, PERIOD);
+        { /* what the mixer costs, every 10 s of sound */
+            static int64_t spent;
+            static uint32_t periods;
+            LARGE_INTEGER e;
+            QueryPerformanceCounter(&e);
+            spent += e.QuadPart - t.QuadPart;
+            if (++periods == 10 * AUDIO_RATE / PERIOD) {
+                fprintf(stderr, "[DSOUND] 10 s of sound mixed in %.0f ms (wall); %.1f voices at a time, %.1f of them silent\n",
+                        spent * 1e3 / f.QuadPart, (double)g_mixed / periods, (double)g_mixed_silent / periods);
+                spent = 0, periods = g_mixed = g_mixed_silent = 0;
+            }
+        }
         for (i = 0; i < 2 * PERIOD; i++) {
             float x = mixbuf[i] * 32767.0f;
             pcm[i] = (int16_t)(x > 32767.0f ? 32767 : x < -32768.0f ? -32768 : x);
@@ -1335,6 +1551,7 @@ static uint32_t new_object(int kind)
     for (i = 0; i < MAX_VOICES; i++)
         if (!g_voices[i].obj) {
             voice_init(&g_voices[i], o, kind);
+            g_hot[i] = 1;
             MEM32(o + O_VOICE) = (uint32_t)i + 1;
             break;
         }
@@ -1514,6 +1731,7 @@ static void play(uint32_t o, uint32_t flags)
                 o ? MEM32(o + O_SIZE) : 0);
     if (!v) return;
     LOCK();
+    HOT(v);
     v->playing = 1; /* from where it stopped: a finished one-shot is back at its start */
     v->looping = flags & DSBPLAY_LOOPING;
     UNLOCK();
@@ -1632,7 +1850,7 @@ SETTER(IDirectSoundStream_SetPitch, v->freq = (uint32_t)(AUDIO_RATE * pow(2, (in
 SETTER(IDirectSoundBuffer_SetFrequency, v->freq = a)
 SETTER(IDirectSoundBuffer_SetOutputBuffer, v->out = a)
 SETTER(IDirectSoundStream_SetOutputBuffer, v->out = a)
-SETTER(IDirectSoundStream_Pause, v->paused = a & 1; v->fading = v->paused) /* DSSTREAMPAUSE_PAUSE */
+SETTER(IDirectSoundStream_Pause, v->paused = a & 1; v->fading = v->paused; HOT(v)) /* DSSTREAMPAUSE_PAUSE */
 /* headroom in 1/100 dB (DSBHEADROOM, 0..10000) */
 SETTER(IDirectSoundBuffer_SetHeadroom, v->headroom = powf(10, -(float)(a > 10000 ? 10000 : a) / 2000.0f))
 SETTER(IDirectSoundStream_SetHeadroom, v->headroom = powf(10, -(float)(a > 10000 ? 10000 : a) / 2000.0f))
