@@ -434,9 +434,55 @@ static int fz_world_high = -1;
 static uint32_t fz_vis_view;
 static int fz_short_view_limit;
 
+/* What a race frame draws, for machines that cannot draw all of it: the
+ * title's own render settings (it registers them with its debug menu under
+ * GeneralRender, which the retail game does not show). Each FZ_ name is off
+ * (the title's value) unless set:
+ *   FZ_CUBE_FACES=1|2|3   faces of the reflection cube map drawn a frame, by
+ *                         the title's CubemapUpdateMethod (3: Alternate, its
+ *                         choice; 1 and 2: the faces waiting longest)
+ *   FZ_CUBE_CULL=<f>      CubemapBias (0.03125): objects whose radius over
+ *                         their distance is below it are not in reflections
+ *   FZ_WORLD_CULL=<f>     the same test for the other views (the title: none)
+ *   FZ_PROJ_SHADOWS=0     no RenderProjectedShadows (the soft shadow under a
+ *                         car stays)
+ * Measured with eight cars on track: all of them with FZ_LOD_SCALE=0.4, about
+ * 40% fewer draws a frame. Not here: LightBuffer off (the road turns white)
+ * and a nearer CubemapFarPlane (no gain); Enable_Drivers off (small gain, and
+ * the first restart of a replay stayed black far longer). */
+enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_COUNT };
+static const struct { const char *name; uint32_t va; char kind; } fz_detail[FZ_D_COUNT] = {
+    { "FZ_CUBE_FACES", 0, 'n' }, { "FZ_CUBE_CULL", 0x00554908u, 'f' }, { "FZ_WORLD_CULL", 0, 'f' },
+    { "FZ_PROJ_SHADOWS", 0x00534C38u, 'b' } };
+static float fz_detail_value[FZ_D_COUNT];          /* below 0: the title's own */
+static void fz_detail_set(int k, float v)
+{
+    fz_detail_value[k] = v;
+    if (v < 0 || !fz_detail[k].va)
+        return;
+    if (fz_detail[k].kind == 'f')
+        MEMF(fz_detail[k].va) = v;
+    else
+        MEM8(fz_detail[k].va) = v > 0;
+}
+static void fz_detail_config(void)                 /* once, at the first race frame */
+{
+    int k;
+    for (k = 0; k < FZ_D_COUNT; k++) {
+        const char *e = getenv(fz_detail[k].name);
+        fz_detail_set(k, e && *e ? (float)atof(e) : -1.0f);
+        if (fz_detail_value[k] >= 0)
+            fprintf(stderr, "[FZ-DETAIL] %s=%g\n", fz_detail[k].name, (double)fz_detail_value[k]);
+    }
+}
+
 extern void sub_001E16E0_gen(void);
 void sub_001E16E0(void)
 {
+    /* From CCubeMap's update (sub_001C4150, the map in esi), which chose this
+     * frame's faces by the method at +4 before this call: the next frame's. */
+    if (MEM32(g_esp) == 0x001C4232u && fz_detail_value[FZ_D_FACES] >= 1)
+        MEM32(g_esi + 4) = fz_detail_value[FZ_D_FACES] < 2 ? 4 : fz_detail_value[FZ_D_FACES] < 3 ? 5 : 1;
     float near_f;
     uint32_t nb0 = MEM32(g_esp + 4);
 
@@ -589,6 +635,9 @@ static int fz_vis_native(uint32_t obj)
         t = t * d2;
         if (t > r * r)
             return 0;
+    } else if (fz_detail_value[FZ_D_CULL] > 0
+               && fz_detail_value[FZ_D_CULL] * fz_detail_value[FZ_D_CULL] * d2 > r * r) {
+        return 0;
     }
     if (MEM8(0x00534C3Au) && MEM8(0x005DA3A0u) && fz_frustum_culls(0x005DA250u, obj + 4, r))
         return 0;
@@ -1608,6 +1657,8 @@ static void fz_frame_tick(void)
     long now = (long)clock();
 
     fz_now = now;
+    if (!fz_frame_n)
+        fz_detail_config();
     fz_frame_n++;
     if (fz_alt_any) {
         alt_frames++;
