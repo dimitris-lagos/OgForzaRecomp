@@ -174,6 +174,23 @@ if(MSVC)
             target_compile_options(${PROJECT_NAME} PRIVATE /volatile:iso)
         endif()
         target_link_options(${PROJECT_NAME} PRIVATE /LTCG)
+        # Profile-guided optimisation, in two links of the same objects:
+        # FORZA_PGO=instrument makes a (slow) program that counts; play with it,
+        # write the counts with pgosweep.exe (a killed program writes none) and
+        # keep them beside FORZA_PGO_FILE as <name>!1.pgc. FORZA_PGO=use then
+        # links with them: what ran is laid out together and optimised for
+        # speed, the rest for size. Configure with
+        # CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON to cover the runtime as well.
+        set(FORZA_PGO "" CACHE STRING "empty, instrument or use")
+        set(FORZA_PGO_FILE "${CMAKE_BINARY_DIR}/forza.pgd" CACHE FILEPATH "Profile database")
+        if(FORZA_PGO STREQUAL "instrument")
+            # MEMMAX: left alone the counters reserve 260 MB, over the guest
+            # memory's fixed address in a 32-bit program.
+            target_link_options(${PROJECT_NAME} PRIVATE
+                "/GENPROFILE:PGD=${FORZA_PGO_FILE},MEMMAX=67108864")
+        elseif(FORZA_PGO STREQUAL "use")
+            target_link_options(${PROJECT_NAME} PRIVATE "/USEPROFILE:PGD=${FORZA_PGO_FILE}")
+        endif()
     endif()
 endif()
 
