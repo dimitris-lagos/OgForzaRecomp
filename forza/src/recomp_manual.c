@@ -3162,6 +3162,7 @@ static void fz_replay_load(void)
 }
 
 extern void sub_0047E7E0_gen(void);
+extern int xbox_InputLatchRead(void *gamepad);     /* src/input/input_latch.h */
 void sub_0047E7E0(void)
 {
     uint32_t h = MEM32(g_esp + 4), st = MEM32(g_esp + 8);
@@ -3183,6 +3184,18 @@ void sub_0047E7E0(void)
     if (h != fz_pad_handle)
         return;
     fz_pad_reads++;
+    {
+        /* At 12 frames a second a short press fell between two of these reads
+         * and one the USB reports brought late lasted into the menus' repeat:
+         * the buttons as the host counted them. RECOMP_INPUT_LATCH=0: the
+         * reports as they are. */
+        uint8_t live[18];                       /* XBOX_GAMEPAD, the guest's layout */
+        if (xbox_InputLatchRead(live)) {
+            uint32_t k;
+            for (k = 0; k < 18; k++)
+                MEM8(st + 4 + k) = live[k];
+        }
+    }
     now = fz_host_ms();
     if (fz_tape_out) {
         uint8_t cur[18];
