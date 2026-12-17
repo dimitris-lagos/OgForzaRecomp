@@ -4336,3 +4336,162 @@ void sub_003F523D(void)
     sub_003F523D_gen();
 }
 /* END agent-managed:dsound-hle */
+
+/* ---- Hot functions of the title's thread, in C ----------------------------
+ * The same results as the lifted code, for less. FZ_NATIVE_HOT=0 runs the
+ * lifted code instead; =verify checks the casts against it. */
+static int fz_hot = -1;
+
+static int fz_hot_get(void)
+{
+    const char *e = getenv("FZ_NATIVE_HOT");
+    fz_hot = e && *e == '0' ? 0 : e && *e == 'v' ? 2 : 1;
+    return fz_hot;
+}
+#define FZ_HOT() (fz_hot < 0 ? fz_hot_get() : fz_hot)
+
+/* Vertex shader constants through the title's shadow copy (cdecl: register,
+ * data, vec4 count): what is there already is not sent. The lifted compare
+ * goes a byte at a time and most calls are repeats. A difference goes to the
+ * lifted code, which copies and sends. */
+extern void sub_001DA100_gen(void);
+void sub_001DA100(void)
+{
+    if (FZ_HOT() && MEM8(0x554904) != 0) {
+        uint32_t n = MEM32(g_esp + 12);
+        uint32_t shadow = (MEM32(g_esp + 4) << 4) + 0x5DE190u;
+        if (n - 1u < 256u && memcmp(XBOX_PTR(shadow), XBOX_PTR(MEM32(g_esp + 8)), n * 16u) == 0) {
+            g_esp += 4;
+            return;
+        }
+    }
+    sub_001DA100_gen();
+}
+
+/* __RTDynamicCast (cdecl: object, vfptr offset, source type, target type,
+ * is reference). Without virtual bases the answer depends only on the class
+ * (the vtable) and the types, and the lifted code finds it by comparing type
+ * names; the title asks the same few questions hundreds of times a frame. */
+static struct { uint32_t vtable, vfdelta, source, target; int32_t delta; int known; } fz_casts[256];
+
+extern void sub_002F881D_gen(void);
+void sub_002F881D(void)
+{
+    uint32_t obj = MEM32(g_esp + 4), vfdelta = MEM32(g_esp + 8);
+    uint32_t source = MEM32(g_esp + 12), target = MEM32(g_esp + 16);
+    uint32_t vtable, locator, r;
+    int mode = FZ_HOT(), known, i;
+
+    if (!mode || !obj || (MEM32(g_esp + 20) & 0xFFu)) {
+        sub_002F881D_gen();
+        return;
+    }
+    vtable = MEM32(obj);
+    i = (int)(((vtable >> 2) ^ (vtable >> 10) ^ (target >> 4) ^ (source >> 6)) & 255u);
+    known = fz_casts[i].known && fz_casts[i].vtable == vtable && fz_casts[i].target == target
+        && fz_casts[i].source == source && fz_casts[i].vfdelta == vfdelta;
+    if (known && mode == 1) {
+        g_eax = fz_casts[i].known == 2 ? 0u : obj + (uint32_t)fz_casts[i].delta;
+        g_esp += 4;
+        return;
+    }
+    sub_002F881D_gen();
+    r = g_eax;
+    if (known) {
+        if (r != (fz_casts[i].known == 2 ? 0u : obj + (uint32_t)fz_casts[i].delta))
+            fprintf(stderr, "[FZ-HOT] cast of vtable %08X to %08X differs: %08X\n", vtable, target, r);
+        return;
+    }
+    locator = MEM32(vtable - 4);          /* +8 construction offset, +16 class hierarchy */
+    if (MEM32(locator + 8) != 0 || (MEM32(MEM32(locator + 16) + 4) & 2u))
+        return;                           /* virtual bases: depends on the object */
+    fz_casts[i].vtable = vtable;
+    fz_casts[i].vfdelta = vfdelta;
+    fz_casts[i].source = source;
+    fz_casts[i].target = target;
+    fz_casts[i].delta = (int32_t)(r - obj);
+    fz_casts[i].known = r ? 1 : 2;
+}
+
+/* D3DDevice_DrawIndexedVertices (stdcall: primitive, index count, indices).
+ * The commands are the library's own, in packets of the same sizes; the index
+ * copy is one memcpy a packet in place of its MMX streaming loop, which the
+ * lifted code carries out through eight registers in memory. */
+extern void sub_003BD810(void);           /* BeginStateBig(dwords) -> put */
+extern void sub_003BD490(void);
+extern void sub_003C44A0(void);           /* CDevice::SetStateVB(this, base) */
+
+static uint32_t fz_begin_state(uint32_t dwords)
+{
+    PUSH32(g_esp, dwords);
+    PUSH32(g_esp, 0u);                    /* return address slot */
+    sub_003BD810();
+    return g_eax;
+}
+
+extern void sub_003BAA40_gen(void);
+void sub_003BAA40(void)
+{
+    uint32_t prim, count, data, dev, put, align, dwords, flags;
+
+    if (!FZ_HOT()) {
+        sub_003BAA40_gen();
+        return;
+    }
+    prim = MEM32(g_esp + 4);
+    count = MEM32(g_esp + 8);
+    data = MEM32(g_esp + 12);
+    dev = MEM32(0x3C8A48);
+    PUSH32(g_esp, MEM32(dev + 0x1C));
+    g_ecx = dev;
+    PUSH32(g_esp, 0u);
+    sub_003C44A0();
+    MEM32(dev + 8) |= 0x800u;             /* the library's "inside a draw" mark */
+    put = fz_begin_state(0x209);
+    MEM32(put) = 0x417FCu;                /* SET_BEGIN_END */
+    MEM32(put + 4) = prim;
+    put += 8;
+    align = ((0u - put) >> 2) & 7u;       /* dwords to a 32-byte line */
+    if (count >= 2u * align + 0x3Eu) {
+        if (align) {
+            dwords = align - 1u;
+            MEM32(put) = 0x40001800u + (dwords << 18);   /* ARRAY_ELEMENT16, no increment */
+            memcpy(XBOX_PTR(put + 4), XBOX_PTR(data), dwords * 4u);
+            data += dwords * 4u;
+            put += dwords * 4u + 4u;
+            count -= dwords * 2u;
+        }
+        dwords = count % 0x3FEu;          /* the odd packet goes first */
+        dwords = dwords < 0x3Eu ? 0x1FFu : (((dwords >> 1) + 1u) & ~15u) - 1u;
+        do {
+            MEM32(put) = 0x40001800u + (dwords << 18);
+            memcpy(XBOX_PTR(put + 4), XBOX_PTR(data), dwords * 4u);
+            data += dwords * 4u;
+            count -= dwords * 2u;
+            MEM32(dev) = put + dwords * 4u + 4u;
+            put = fz_begin_state(0x204);
+            dwords = 0x1FFu;
+        } while (count >= 0x3FEu);
+    }
+    dwords = count >> 1;
+    MEM32(put) = 0x40001800u + (dwords << 18);
+    memcpy(XBOX_PTR(put + 4), XBOX_PTR(data), dwords * 4u);
+    data += dwords * 4u;
+    put += dwords * 4u + 4u;
+    if (count & 1u) {
+        MEM32(put) = 0x41808u;            /* ARRAY_ELEMENT32 */
+        MEM32(put + 4) = MEM16(data);
+        put += 8;
+    }
+    MEM32(put) = 0x417FCu;
+    MEM32(put + 4) = 0u;
+    flags = MEM32(dev + 8);
+    MEM32(dev) = put + 8;
+    MEM32(dev + 8) = flags & 0xFFFFE7FFu;
+    if (flags & 0x1000u) {
+        PUSH32(g_esp, 1u);
+        PUSH32(g_esp, 0u);
+        sub_003BD490();
+    }
+    g_esp += 16;
+}
