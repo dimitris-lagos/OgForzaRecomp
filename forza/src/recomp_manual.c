@@ -440,7 +440,7 @@ static int fz_short_view_limit;
  * (the title's value) unless set:
  *   FZ_CUBE_FACES=1|2|3   faces of the reflection cube map drawn a frame, by
  *                         the title's CubemapUpdateMethod (3: Alternate, its
- *                         choice; 1 and 2: the faces waiting longest)
+ *                         choice; 2: Every_Two; 1: each face in turn)
  *   FZ_CUBE_CULL=<f>      CubemapBias (0.03125): objects whose radius over
  *                         their distance is below it are not in reflections
  *   FZ_WORLD_CULL=<f>     the same test for the other views (the title: none)
@@ -481,8 +481,19 @@ void sub_001E16E0(void)
 {
     /* From CCubeMap's update (sub_001C4150, the map in esi), which chose this
      * frame's faces by the method at +4 before this call: the next frame's. */
-    if (MEM32(g_esp) == 0x001C4232u && fz_detail_value[FZ_D_FACES] >= 1)
-        MEM32(g_esi + 4) = fz_detail_value[FZ_D_FACES] < 2 ? 4 : fz_detail_value[FZ_D_FACES] < 3 ? 5 : 1;
+    if (MEM32(g_esp) == 0x001C4232u && fz_detail_value[FZ_D_FACES] >= 1) {
+        int n = (int)fz_detail_value[FZ_D_FACES];
+        MEM32(g_esi + 4) = n == 1 ? 4 : n == 2 ? 3 : 1;
+        if (n == 1) {
+            /* Method 4 draws the face with the greatest age (+0x10), but no
+             * code resets an age, so it would draw one face for ever. */
+            static uint32_t next;
+            uint32_t f;
+            next = (next + 1) % 6;
+            for (f = 0; f < 6; f++)
+                MEMF(g_esi + 0x10 + 4 * f) = f == next ? 1000.0f : 0.0f;
+        }
+    }
     float near_f;
     uint32_t nb0 = MEM32(g_esp + 4);
 
