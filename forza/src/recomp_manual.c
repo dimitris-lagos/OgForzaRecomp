@@ -4458,42 +4458,128 @@ static int fz_hot_get(void)
 /* Two bodies of the physics against each other (cdecl: body, body, ...; 1 when
  * they touch). The lifted code asks both whether they sleep, through their
  * vtables, then compares the spheres around them, which turns nearly every
- * pair away: each car against each loose object, and these against each other,
- * in each 1/240 s step. Here the spheres come first; the answer for a pair
- * apart is 0 either way. Only for bodies whose slot 1 is the plain getter of
- * the sleeping mark (0x000F3740, MEM32(body + 0x2D0)), which changes nothing. */
+ * pair away. Here the spheres come first; the answer for a pair apart is 0
+ * either way. Only for bodies whose slot 1 changes nothing: the plain getter
+ * of the sleeping mark (0x000F3740, MEM32(body + 0x2D0)), or "return 0".
+ *
+ * Physics_Step (0x000B0F60) calls it for each car against each loose object of
+ * the track, and for these against each other, in every step: 120 objects are
+ * 7,000 pairs, nearly all of things standing still. Those two loops keep the
+ * object's index in ESI, so this also looks ahead, four spheres at a time, and
+ * leaves ESI just before the next object that does touch (or at the last). */
+#define FZ_BODIES 512
+static __m128 fz_bx[FZ_BODIES / 4], fz_by[FZ_BODIES / 4], fz_bz[FZ_BODIES / 4], fz_br[FZ_BODIES / 4];
+static uint32_t fz_bodies;                  /* objects in the arrays, 0: none */
+
+static int fz_body_plain(uint32_t body)
+{
+    const uint32_t f = MEM32(MEM32(body) + 4);
+    return f == 0x000F3740u || (MEM32(f) & 0xFFFFFFu) == 0xC3C033u;     /* xor eax, eax; ret */
+}
+
+/* the original's arithmetic and order, in single precision */
+static int fz_spheres_apart(uint32_t a, uint32_t b)
+{
+    const __m128 x = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 4)),
+                                _mm_load_ss((const float *)XBOX_PTR(a + 4)));
+    const __m128 y = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 8)),
+                                _mm_load_ss((const float *)XBOX_PTR(a + 8)));
+    const __m128 z = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 12)),
+                                _mm_load_ss((const float *)XBOX_PTR(a + 12)));
+    const __m128 r = _mm_add_ss(_mm_load_ss((const float *)XBOX_PTR(a + 0x100)),
+                                _mm_load_ss((const float *)XBOX_PTR(b + 0x100)));
+    const __m128 d = _mm_add_ss(_mm_add_ss(_mm_mul_ss(x, x), _mm_mul_ss(y, y)), _mm_mul_ss(z, z));
+    return !_mm_comige_ss(_mm_mul_ss(r, r), d);
+}
+
+/* The loose objects' spheres side by side. One that is not plain gets a
+ * sphere without end: it always goes to the lifted code. */
+static void fz_bodies_gather(void)
+{
+    const uint32_t n = MEM32(0x5209C0), list = MEM32(0x5209B8);
+    float *x = (float *)fz_bx, *y = (float *)fz_by, *z = (float *)fz_bz, *r = (float *)fz_br;
+    uint32_t i;
+
+    fz_bodies = 0;
+    if ((int32_t)n <= 0 || n > FZ_BODIES)
+        return;
+    for (i = 0; i < n; i++) {
+        const uint32_t o = MEM32(list + i * 4);
+        x[i] = MEMF(o + 4);
+        y[i] = MEMF(o + 8);
+        z[i] = MEMF(o + 12);
+        r[i] = fz_body_plain(o) ? MEMF(o + 0x100) : (float)HUGE_VAL;
+    }
+    fz_bodies = n;
+}
+
+/* The first object from index i on that may touch body a, or the count. */
+static uint32_t fz_bodies_next(uint32_t a, uint32_t i)
+{
+    const __m128 ax = _mm_load1_ps((const float *)XBOX_PTR(a + 4)), ay = _mm_load1_ps((const float *)XBOX_PTR(a + 8));
+    const __m128 az = _mm_load1_ps((const float *)XBOX_PTR(a + 12)), ar = _mm_load1_ps((const float *)XBOX_PTR(a + 0x100));
+    uint32_t k = i / 4;
+    int skip = (0xF << (i & 3)) & 0xF;
+
+    for (; k * 4 < fz_bodies; k++, skip = 0xF) {
+        const __m128 x = _mm_sub_ps(fz_bx[k], ax), y = _mm_sub_ps(fz_by[k], ay), z = _mm_sub_ps(fz_bz[k], az);
+        const __m128 r = _mm_add_ps(ar, fz_br[k]);
+        const __m128 d = _mm_add_ps(_mm_add_ps(_mm_mul_ps(x, x), _mm_mul_ps(y, y)), _mm_mul_ps(z, z));
+        int m = _mm_movemask_ps(_mm_cmple_ps(d, _mm_mul_ps(r, r))) & skip;
+        if (m) {
+            uint32_t j = k * 4;
+            for (; !(m & 1); m >>= 1)
+                j++;
+            return j < fz_bodies ? j : fz_bodies;
+        }
+    }
+    return fz_bodies;
+}
+
 extern void sub_000FF4F0_gen(void);
 void sub_000FF4F0(void)
 {
     const int mode = FZ_HOT();
-    if (mode) {
-        const uint32_t a = MEM32(g_esp + 4), b = MEM32(g_esp + 8);
-        /* the original's arithmetic and order, in single precision */
-        const __m128 x = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 4)),
-                                    _mm_load_ss((const float *)XBOX_PTR(a + 4)));
-        const __m128 y = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 8)),
-                                    _mm_load_ss((const float *)XBOX_PTR(a + 8)));
-        const __m128 z = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 12)),
-                                    _mm_load_ss((const float *)XBOX_PTR(a + 12)));
-        const __m128 r = _mm_add_ss(_mm_load_ss((const float *)XBOX_PTR(a + 0x100)),
-                                    _mm_load_ss((const float *)XBOX_PTR(b + 0x100)));
-        const __m128 d = _mm_add_ss(_mm_add_ss(_mm_mul_ss(x, x), _mm_mul_ss(y, y)), _mm_mul_ss(z, z));
-        if (!_mm_comige_ss(_mm_mul_ss(r, r), d)
-                && MEM32(MEM32(a) + 4) == 0x000F3740u && MEM32(MEM32(b) + 4) == 0x000F3740u) {
-            if (mode == 2) {
-                static uint32_t pairs, wrong;
-                sub_000FF4F0_gen();
-                wrong += g_eax != 0;
-                if (!(++pairs & 0xFFFFFu) || (g_eax && wrong < 8))
-                    fprintf(stderr, "[FZ-HOT] pairs apart %u, wrong %u\n", pairs, wrong);
-                return;
-            }
-            g_eax = 0;
-            g_esp += 4;
-            return;
-        }
+    const uint32_t from = MEM32(g_esp), a = MEM32(g_esp + 4), b = MEM32(g_esp + 8);
+    /* the first of a loop over the objects: they have moved since the last */
+    const int loop = mode && (from == 0x000B14E8u || from == 0x000B146Fu);
+    int apart;
+
+    if (!mode) {
+        sub_000FF4F0_gen();
+        return;
     }
-    sub_000FF4F0_gen();
+    if (loop && g_esi == (from == 0x000B14E8u ? 1u : 0u))
+        fz_bodies_gather();
+    apart = fz_spheres_apart(a, b) && fz_body_plain(a) && fz_body_plain(b);
+    if (!apart || mode == 2) {
+        static uint32_t pairs, wrong;
+        sub_000FF4F0_gen();
+        if (g_eax && loop)
+            fz_bodies_gather();             /* pushed apart: they moved */
+        if (mode == 2) {
+            wrong += apart && g_eax != 0;
+            if (!(++pairs & 0xFFFFu) || (apart && g_eax && wrong < 8))
+                fprintf(stderr, "[FZ-HOT] pairs %u, wrong %u\n", pairs, wrong);
+        }
+    } else {
+        g_eax = 0;
+        g_esp += 4;
+    }
+    if (loop && fz_bodies && fz_body_plain(a)) {
+        const uint32_t next = fz_bodies_next(a, g_esi + 1);
+        if (mode == 2) {
+            static uint32_t ahead, missed;
+            const uint32_t list = MEM32(0x5209B8);
+            uint32_t j;
+            for (j = g_esi + 1; j < next; j++)
+                missed += !fz_spheres_apart(a, MEM32(list + j * 4)) || !fz_body_plain(MEM32(list + j * 4));
+            missed += next < fz_bodies && fz_spheres_apart(a, MEM32(list + next * 4)) && fz_body_plain(MEM32(list + next * 4));
+            if (!(++ahead & 0x3FFFu))
+                fprintf(stderr, "[FZ-HOT] looked ahead %u times over %u objects, wrong %u\n", ahead, fz_bodies, missed);
+        }
+        g_esi = next - 1;
+    }
 }
 
 /* Vertex shader constants through the title's shadow copy (cdecl: register,
