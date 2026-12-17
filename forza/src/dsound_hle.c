@@ -68,6 +68,7 @@
 #include "apu_xaudio2.h"
 #include "apu_wav.h"
 #include "apu_fx.h"
+#include "host_time.h"
 
 uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment); /* kernel/xbox_memory_layout.h */
 
@@ -1408,11 +1409,11 @@ static void light_job(Voice *v, uint32_t frames, const Gains *G, float shelf, ui
 /* Masking: looping voices (distant engines and tyres) that together stay this
  * far under the mix are not mixed. FZ_DSOUND_MASK=<dB> (default 40; 0: off).
  * The level counts the sound's own power and the gains the title set. */
-static void light_begin(void)
+static void light_begin(const uint16_t *hot, int nhot)
 {
     static float share = -1;
     float sum[64], total = 0, gone = 0, p;
-    int i, b, cut;
+    int i, j, b, cut;
     if (share < 0) {
         const char *e = getenv("FZ_DSOUND_MASK");
         float db = e && *e ? (float)atof(e) : 40.0f;
@@ -1420,16 +1421,15 @@ static void light_begin(void)
     }
     memset(sum, 0, sizeof sum);
 #define POWER_BIN(p) ((int)(((union { float f; uint32_t u; }){p}.u >> 23) & 255) - 84) /* a bin per 3 dB, from 2^-43 */
-    for (i = 0; i < MAX_VOICES; i++) {
-        const Voice *v = &g_voices[i];
-        if (!g_hot[i] || !v->playing || !v->heard) continue;
+    for (j = 0; j < nhot; j++) {
+        const Voice *v = &g_voices[hot[j]];
+        if (!v->playing || !v->heard) continue;
         p = v->src * v->want, total += p, b = POWER_BIN(p);
         sum[b < 0 ? 0 : b > 63 ? 63 : b] += p;
     }
     for (cut = 0; cut < 64 && gone + sum[cut] <= total * share; cut++) gone += sum[cut];
-    for (i = 0; i < MAX_VOICES; i++) {
-        Voice *v = &g_voices[i];
-        if (!g_hot[i]) continue;
+    for (j = 0; j < nhot; j++) {
+        Voice *v = &g_voices[hot[j]];
         b = POWER_BIN(v->src * v->want);
         v->masked = share > 0 && total > 0 && v->kind != K_STREAM && v->looping && v->heard && v->age > 16 && b < cut;
     }
@@ -1803,15 +1803,20 @@ static void mix_part(float *out, uint32_t frames)
 {
     static float sends[SENDS * 4096];
     static uint32_t now;
-    int fx = fx_enabled(), i;
+    uint16_t hot[MAX_VOICES]; /* the voices to look at: some 75 of the 4096 */
+    int fx = fx_enabled(), i, j, nhot = 0;
     uint32_t k;
     memset(out, 0, (size_t)frames * 2 * sizeof *out);
     if (fx) memset(sends, 0, frames * SENDS * sizeof *sends);
     LOCK_MIXER();
-    if (!fx) light_begin();
-    for (i = 0; i < MAX_VOICES; i++) {
-        Voice *v = &g_voices[i];
-        if (!g_hot[i]) continue;
+    for (i = 0; i < MAX_VOICES; i += 8) {
+        if (!*(const uint64_t *)(g_hot + i)) continue;
+        for (j = i; j < i + 8; j++)
+            if (g_hot[j]) hot[nhot++] = (uint16_t)j;
+    }
+    if (!fx) light_begin(hot, nhot);
+    for (j = 0; j < nhot; j++) {
+        Voice *v = &g_voices[i = hot[j]];
         if (v->obj && v->kind == K_STREAM && (!v->paused || (v->fading && v->heard))) {
             v->fading = v->paused;
             mix_stream(v, out, frames, fx ? sends : NULL);
@@ -1883,7 +1888,7 @@ static DWORD WINAPI out_thread(void *arg)
 {
     static float mixbuf[2 * PERIOD];
     static int16_t pcm[2 * PERIOD];
-    int have_dev, low = 0, high = 0, i;
+    int have_dev, low = 0, high = 0, i, burst = 1, left = 0;
     LARGE_INTEGER f, t0, t;
     uint64_t done = 0;
     (void)arg;
@@ -1900,14 +1905,26 @@ static DWORD WINAPI out_thread(void *arg)
         const char *wav = getenv("RECOMP_AUDIO_WAV"), *secs = getenv("RECOMP_AUDIO_WAV_SECS");
         if (wav && *wav) apu_wav_open(wav, secs ? atof(secs) : 0.0);
     }
+    /* On one processor every period mixed alone starts with the caches full of
+     * the game's graphics, and leaves them full of sound. There four periods
+     * (21 ms) are mixed in a row, at most half of what is queued, so a change
+     * of the title's is heard up to 16 ms later. FZ_DSOUND_BURST=<periods>. */
+    {
+        const char *e = getenv("FZ_DSOUND_BURST");
+        burst = e && *e ? atoi(e) : xbox_HostSpinAllowed() ? 1 : 4;
+        if (burst > high / (2 * PERIOD)) burst = high / (2 * PERIOD);
+        if (burst < 1) burst = 1;
+        if (burst > 1) fprintf(stderr, "[DSOUND] %d periods mixed at a time\n", burst);
+    }
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
     for (;;) {
         if (have_dev) {
-            if (xa2_queued_samples() >= high) {
-                Sleep(1);
+            if (left > 0) left--;
+            else if (xa2_queued_samples() >= high - (burst - 1) * PERIOD) {
+                Sleep(burst);
                 continue;
-            }
+            } else left = burst - 1;
         } else { /* without a device keep real time, so streams still complete at playback pace */
             QueryPerformanceCounter(&t);
             if ((uint64_t)((t.QuadPart - t0.QuadPart) * AUDIO_RATE / f.QuadPart) < done + PERIOD) {
