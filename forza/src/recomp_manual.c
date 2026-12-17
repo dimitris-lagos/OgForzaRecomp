@@ -18,6 +18,7 @@
  *   - Intercept D3D/audio calls for custom rendering or sound
  */
 
+#include <xmmintrin.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stddef.h>   /* ptrdiff_t */
@@ -1096,6 +1097,20 @@ static uint32_t fz_refcount_scan(uint32_t *pending, uint32_t *pending_b)
     return m;
 }
 
+/* FZ_RES_LOG=1: the resource study every 10 s (which texture ids were found,
+ * some entries in hex, the track meshes counted). It runs on the title's main
+ * thread and walks tables of 65536 entries: 100-170 ms each time on an
+ * Athlon XP, a hitch every 10 s. */
+static int fz_res_log(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("FZ_RES_LOG");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
 static uint32_t fz_max_refcount(void)
 {
     return fz_refcount_scan(NULL, NULL);
@@ -1304,7 +1319,8 @@ static void fz_xrm_tick(long now)
                         "allocation failures %u\n",
                 fz_xrm_lookups, fz_xrm_misses, MEM32(0x0058DC18u + 0x3C) >> 10,
                 MEM32(0x0058DC18u + 0x38) >> 10, fz_max_refcount(), MEM32(0x0059BAA8u + 0x20));
-        fz_xrm_report();
+        if (fz_res_log())
+            fz_xrm_report();
     }
     fz_xrm_next = now + 10 * CLOCKS_PER_SEC;
     fz_xrm_lookups = fz_xrm_misses = 0;
@@ -1723,7 +1739,7 @@ void sub_001D54C0(void)
         static long geo_next;
         static uint8_t geo_seen[65536];
         uint32_t w = MEM32(world + 0x20), rm = MEM32(0x0059BB10u);
-        if ((long)clock() >= geo_next && fz_guest_ptr_ok(w) && fz_guest_ptr_ok(rm)) {
+        if (fz_res_log() && fz_now >= geo_next && fz_guest_ptr_ok(w) && fz_guest_ptr_ok(rm)) {
             uint32_t objs = MEM32(w + 0x21C), cnt = MEM32(w + 0x220), ids = MEM16(rm + 0x1C);
             uint32_t tabe = MEM32(rm + 4), k, nd = 0, nres = 0, bytes = 0, rbytes = 0;
             geo_next = (long)clock() + 10 * CLOCKS_PER_SEC;
@@ -4371,6 +4387,47 @@ static int fz_hot_get(void)
     return fz_hot;
 }
 #define FZ_HOT() (fz_hot < 0 ? fz_hot_get() : fz_hot)
+
+/* Two bodies of the physics against each other (cdecl: body, body, ...; 1 when
+ * they touch). The lifted code asks both whether they sleep, through their
+ * vtables, then compares the spheres around them, which turns nearly every
+ * pair away: each car against each loose object, and these against each other,
+ * in each 1/240 s step. Here the spheres come first; the answer for a pair
+ * apart is 0 either way. Only for bodies whose slot 1 is the plain getter of
+ * the sleeping mark (0x000F3740, MEM32(body + 0x2D0)), which changes nothing. */
+extern void sub_000FF4F0_gen(void);
+void sub_000FF4F0(void)
+{
+    const int mode = FZ_HOT();
+    if (mode) {
+        const uint32_t a = MEM32(g_esp + 4), b = MEM32(g_esp + 8);
+        /* the original's arithmetic and order, in single precision */
+        const __m128 x = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 4)),
+                                    _mm_load_ss((const float *)XBOX_PTR(a + 4)));
+        const __m128 y = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 8)),
+                                    _mm_load_ss((const float *)XBOX_PTR(a + 8)));
+        const __m128 z = _mm_sub_ss(_mm_load_ss((const float *)XBOX_PTR(b + 12)),
+                                    _mm_load_ss((const float *)XBOX_PTR(a + 12)));
+        const __m128 r = _mm_add_ss(_mm_load_ss((const float *)XBOX_PTR(a + 0x100)),
+                                    _mm_load_ss((const float *)XBOX_PTR(b + 0x100)));
+        const __m128 d = _mm_add_ss(_mm_add_ss(_mm_mul_ss(x, x), _mm_mul_ss(y, y)), _mm_mul_ss(z, z));
+        if (!_mm_comige_ss(_mm_mul_ss(r, r), d)
+                && MEM32(MEM32(a) + 4) == 0x000F3740u && MEM32(MEM32(b) + 4) == 0x000F3740u) {
+            if (mode == 2) {
+                static uint32_t pairs, wrong;
+                sub_000FF4F0_gen();
+                wrong += g_eax != 0;
+                if (!(++pairs & 0xFFFFFu) || (g_eax && wrong < 8))
+                    fprintf(stderr, "[FZ-HOT] pairs apart %u, wrong %u\n", pairs, wrong);
+                return;
+            }
+            g_eax = 0;
+            g_esp += 4;
+            return;
+        }
+    }
+    sub_000FF4F0_gen();
+}
 
 /* Vertex shader constants through the title's shadow copy (cdecl: register,
  * data, vec4 count): what is there already is not sent. The lifted compare
