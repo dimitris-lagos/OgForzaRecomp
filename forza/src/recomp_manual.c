@@ -1307,6 +1307,58 @@ static void fz_agc_tick(long now)
     fz_agc_next = now + CLOCKS_PER_SEC;
 }
 
+/* The title's reads of track data start in sub_00110D20 (thiscall on a read
+ * queue, called once or more a frame from sub_00110FC0): it sleeps for 0 ms,
+ * then starts queued reads (sub_00110580) while fewer than +0x1C are on their
+ * way and the time since it was called is under the budget at 0x59C414, in
+ * cycles (335000, 0.46 ms on the console). An Athlon XP got through 0.6 reads
+ * a call, 0.5 MB in 10 s where the track needs 7. One read a call is enough
+ * to leave near ground and signs away, black (checked with 1 here). So the
+ * number of reads is the limit: FZ_READS_PER_FRAME (16) a call, 0: the
+ * title's time budget. */
+static int fz_reads_max = -1;
+static uint32_t fz_reads_left, fz_reads_started, fz_reads_stopped, fz_read_pumps;
+static int fz_reads_in;
+
+extern void sub_00110580_gen(void);
+void sub_00110580(void)
+{
+    fz_reads_started++;
+    if (fz_reads_in) {
+        if (fz_reads_left)
+            fz_reads_left--;
+        if (!fz_reads_left) {
+            MEM32(0x0059C414u) = 0;     /* the caller's loop ends at its next look */
+            fz_reads_stopped++;
+        }
+    }
+    sub_00110580_gen();
+}
+
+extern void sub_00110D20_gen(void);
+void sub_00110D20(void)
+{
+    const uint32_t budget = MEM32(0x0059C414u), queue = g_ecx;
+
+    if (fz_reads_max < 0) {
+        const char *e = getenv("FZ_READS_PER_FRAME");
+        fz_reads_max = e && *e ? atoi(e) : 16;
+        fprintf(stderr, "[FZ-IO] reads a call: %d (0: the title's %u cycles); on their way at most %u, "
+                        "a sleep every %u\n", fz_reads_max, budget, MEM32(queue + 0x1C), MEM32(0x0059C418u));
+    }
+    fz_read_pumps++;
+    if (fz_reads_max <= 0 || fz_reads_in) {
+        sub_00110D20_gen();
+        return;
+    }
+    fz_reads_in = 1;
+    fz_reads_left = (uint32_t)fz_reads_max;
+    MEM32(0x0059C414u) = 0x7FFFFFFFu;
+    sub_00110D20_gen();
+    MEM32(0x0059C414u) = budget;
+    fz_reads_in = 0;
+}
+
 /* The [FZ-XRM] 10 s line, from fz_frame_tick (it read the clock on every
  * texture lookup before, ~1100 a frame). */
 static void fz_xrm_tick(long now)
@@ -1316,14 +1368,16 @@ static void fz_xrm_tick(long now)
     if (fz_xrm_next) {
         fprintf(stderr, "[FZ-XRM] 10 s: %u texture lookups, %u not resident (small texture drawn); "
                         "resource heap %u of %u KB in use; largest reference count %u, "
-                        "allocation failures %u\n",
+                        "allocation failures %u; reads started %u in %u calls, %u stopped by their number\n",
                 fz_xrm_lookups, fz_xrm_misses, MEM32(0x0058DC18u + 0x3C) >> 10,
-                MEM32(0x0058DC18u + 0x38) >> 10, fz_max_refcount(), MEM32(0x0059BAA8u + 0x20));
+                MEM32(0x0058DC18u + 0x38) >> 10, fz_max_refcount(), MEM32(0x0059BAA8u + 0x20),
+                fz_reads_started, fz_read_pumps, fz_reads_stopped);
         if (fz_res_log())
             fz_xrm_report();
     }
     fz_xrm_next = now + 10 * CLOCKS_PER_SEC;
     fz_xrm_lookups = fz_xrm_misses = 0;
+    fz_reads_started = fz_reads_stopped = fz_read_pumps = 0;
 }
 
 /* Zone streaming (Content::UpdateAllZoneChunkRefCounts, sub_001D54C0,
