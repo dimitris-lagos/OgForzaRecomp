@@ -944,6 +944,35 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                                           lod_names, lod_values, 2);
         recomp_launcher_add_title_setting("Track objects", "track_lod", "FZ_WORLD_LOD",
                                           lod_names, lod_values, 2);
+        /* Less drawn for slow PCs (recomp_manual.c, fz_detail and the car
+         * level-of-detail scale): with all of them about 40% fewer draws
+         * with eight cars. An empty value keeps the title's own. */
+        {
+            static const char *const face_names[] = {
+                "Original", "One face a frame (faster)" };
+            static const char *const face_values[] = { "", "1" };
+            static const char *const rcull_names[] = {
+                "Original", "Large objects only (faster)" };
+            static const char *const rcull_values[] = { "", "0.1" };
+            static const char *const wcull_names[] = {
+                "All (original)", "Skip small distant ones (faster)" };
+            static const char *const wcull_values[] = { "", "0.03" };
+            static const char *const far_names[] = {
+                "Original", "Simpler sooner (faster)" };
+            static const char *const far_values[] = { "", "0.4" };
+            static const char *const shadow_names[] = { "On (original)", "Off (faster)" };
+            static const char *const shadow_values[] = { "", "0" };
+            recomp_launcher_add_title_setting("Reflection updates", "cube_faces", "FZ_CUBE_FACES",
+                                              face_names, face_values, 2);
+            recomp_launcher_add_title_setting("Reflected objects", "cube_cull", "FZ_CUBE_CULL",
+                                              rcull_names, rcull_values, 2);
+            recomp_launcher_add_title_setting("Small track objects", "world_cull", "FZ_WORLD_CULL",
+                                              wcull_names, wcull_values, 2);
+            recomp_launcher_add_title_setting("Distant cars", "far_cars", "FZ_LOD_SCALE",
+                                              far_names, far_values, 2);
+            recomp_launcher_add_title_setting("Projected shadows", "proj_shadows", "FZ_PROJ_SHADOWS",
+                                              shadow_names, shadow_values, 2);
+        }
         /* 3D sound distance (FZ_AUDIO_DISTANCE, recomp_manual.c): the
          * title's engine sounds fade linearly in amplitude over 90 m, so a
          * car 20 m behind is 2 dB under the player's own; "realistic" adds
