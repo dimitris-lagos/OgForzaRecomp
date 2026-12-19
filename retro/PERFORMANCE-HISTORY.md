@@ -119,6 +119,13 @@ Runtime commits are in the xboxrecomp fork, game commits here.
 measured. The verified 0.17.56 executable was restored. The dirty-disc cause is
 still under investigation.
 
+0.17.58 retains the vertex attribute optimization. The kernel I/O worker now
+releases its duplicate file handle before publishing completion, and a
+share-conflicted open is retried when the queue has already drained. A polling
+and exclusive-reopen regression failed after 53 iterations on 0.17.57 and
+passed all 512 with the fix. DirtyDisc_Fatal logs the original guest caller and
+asset name. AXP startup and race performance remain to be verified.
+
 Where things stand (0.17.56): approximately 10 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of

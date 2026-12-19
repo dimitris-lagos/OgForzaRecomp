@@ -55,6 +55,28 @@ extern volatile uint64_t g_icall_count;
 #include "recomp_manual_memory.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 
+/* DirtyDisc_Fatal copies this name into g_DirtyDiscFile before displaying
+ * the error screen. Record the original guest caller and asset immediately,
+ * including when the user closes the window from that screen. */
+void sub_0025D620_enter(void)
+{
+    uint32_t path = MEM32(g_esp + 4);
+    char name[261];
+    unsigned i = 0;
+
+    if (path) {
+        for (; i < sizeof(name) - 1; i++) {
+            name[i] = (char)MEM8(path + i);
+            if (!name[i])
+                break;
+        }
+    }
+    name[i] = '\0';
+    fprintf(stderr, "[FORZA] DirtyDisc_Fatal caller=0x%08X file=\"%s\"\n",
+            MEM32(g_esp), name);
+    fflush(stderr);
+}
+
 /* ── Manual function overrides ─────────────────────────────── */
 
 /*
