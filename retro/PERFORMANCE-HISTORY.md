@@ -147,7 +147,23 @@ native D3DCOLOR swizzle mask during the existing attribute-validation pass.
 The cache is refreshed when texture-coordinate scaling changes and reset at
 each draw. `RECOMP_NV2A_GL_VP_DRAW_CACHE=0` restores the reference path.
 
-Where things stand (0.17.59): approximately 10-11 fps in Silverstone, 15-20 fps in
+The verified 0.17.60 AXP run averaged 10.0 fps over the final 60 s, versus
+10.9 fps at 0.17.59. CPU remained 0.91 cores, draws/frame increased from 747
+to 816, and driver time per draw rose from 33.14 to 34.52 us. The 1% low was
+3.6 versus 3.4 fps. The VP timing did not improve consistently once an outlier
+was excluded. GPU utilization is unavailable. The draw-local cache is removed
+in 0.17.61 because the test did not demonstrate a benefit.
+
+0.17.61 batches shader program and constant words and other eligible fast
+pushbuffer method prefixes, preserving register writes and per-word shader
+state changes. Existing PGO instruction counts attributed roughly 12% of
+native instructions to scanning and fast/bulk method dispatch; the training
+workload differs from AXP. A native 32-word packet benchmark measured 2.34x
+constant and 2.12x program upload speed. The segmented DMA walk, backend
+contract, raw shader contents and generation comparisons passed. Disable
+packet processing with `RECOMP_PB_UPLOAD_RUN=0`. AXP race result pending.
+
+Where things stand (0.17.61 candidate): approximately 10-11 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.
