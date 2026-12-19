@@ -108,6 +108,7 @@ Runtime commits are in the xboxrecomp fork, game commits here.
 | 0.17.53 | Index ranges and bulk pushbuffer geometry (SSE1) |
 | 0.17.54 | Fixed guest memory base in the native game and sound code |
 | 0.17.55 | Settings window: "DirectSound effects" Full or Light (the launch script's light mix for direct starts) |
+| 0.17.56 | Register-combiner decoding deferred until a cached value changes; matching setup retained on constant-only draws |
 
 Where things stand (0.17.54): 10 fps in Silverstone with 8 cars, 15-20 fps in
 lighter Vancouver races. The single core is always full (0.84-0.92 cores);
