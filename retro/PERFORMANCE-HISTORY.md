@@ -57,6 +57,7 @@ DirectSound mixer (light path), lowest detail settings (`run_forza_xp.cmd`).
 | 01753 | 0.17.53 | Vancouver | 590 | 16.2 | 5.4 | 2.1 | 61.6 | 108 | 471 | 0.88 | 0.05 | 0.44 | 0.34 |
 | 72-v01754 | 0.17.54 | SilverstoneShort | 676 | 10.2 | 3.5 | 2.0 | 98.5 | 192 | 508 | 0.91 | 0.04 | 0.48 | 0.29 |
 | 73-v01754-vancouver | 0.17.54 | Vancouver | 572 | 15.1 | 4.2 | 1.7 | 66.1 | 123 | 582 | 0.84 | 0.06 | 0.43 | 0.30 |
+| 01756 | 0.17.56 | SilverstoneShort | 754 | 9.9 | 4.2 | 3.4 | 100.9 | 197 | 296 | 0.92 | 0.04 | 0.47 | 0.31 |
 
 Notes on single rows:
 
@@ -71,6 +72,9 @@ Notes on single rows:
 - "0.17.48, new switches off" is the 0.17.48 exe with
   `RECOMP_NV2A_GL_IBO_RAW_CACHE=0 RECOMP_NV2A_GL_FAST_CLOCK=0`: the A/B of
   0.17.48 (kernel cores 0.09 -> 0.03, fps level within the run-to-run spread).
+- 01756: verified the installed executable and the standard OpenGL/light
+  DirectSound launcher. Silverstone Short had 12% more draws per frame than
+  72-v01754, so the FPS difference does not isolate a version effect.
 
 ## What each version changed
 
@@ -109,8 +113,9 @@ Runtime commits are in the xboxrecomp fork, game commits here.
 | 0.17.54 | Fixed guest memory base in the native game and sound code |
 | 0.17.55 | Settings window: "DirectSound effects" Full or Light (the launch script's light mix for direct starts) |
 | 0.17.56 | Register-combiner decoding deferred until a cached value changes; matching setup retained on constant-only draws |
+| 0.17.57 | Vertex attribute descriptors skip redundant clearing and format/current-value work; reference switch `RECOMP_PB_ATTR_FAST=0` |
 
-Where things stand (0.17.54): 10 fps in Silverstone with 8 cars, 15-20 fps in
-lighter Vancouver races. The single core is always full (0.84-0.92 cores);
+Where things stand (0.17.56): approximately 10 fps in Silverstone, 15-20 fps in
+lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.
