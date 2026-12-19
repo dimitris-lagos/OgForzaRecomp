@@ -58,6 +58,8 @@ DirectSound mixer (light path), lowest detail settings (`run_forza_xp.cmd`).
 | 72-v01754 | 0.17.54 | SilverstoneShort | 676 | 10.2 | 3.5 | 2.0 | 98.5 | 192 | 508 | 0.91 | 0.04 | 0.48 | 0.29 |
 | 73-v01754-vancouver | 0.17.54 | Vancouver | 572 | 15.1 | 4.2 | 1.7 | 66.1 | 123 | 582 | 0.84 | 0.06 | 0.43 | 0.30 |
 | 01756 | 0.17.56 | SilverstoneShort | 754 | 9.9 | 4.2 | 3.4 | 100.9 | 197 | 296 | 0.92 | 0.04 | 0.47 | 0.31 |
+| 01758 | 0.17.58 | SilverstoneShort | 765 | 9.8 | 3.5 | 1.8 | 101.7 | 197 | 544 | 0.91 | 0.04 | 0.47 | 0.30 |
+| 01759 | 0.17.59 | SilverstoneShort | 747 | 10.9 | 3.4 | 1.9 | 92.1 | 184 | 521 | 0.91 | 0.05 | 0.47 | 0.31 |
 
 Notes on single rows:
 
@@ -133,10 +135,19 @@ p99 197 ms), at 765 draws/frame. Two slow screenshot readbacks contributed
 0.17.59 extends direct vertex-array submission to contiguous vertices in
 resident VBOs, bypassing element-buffer lookup, binding and index rebasing.
 `RECOMP_NV2A_GL_VBO_DRAW_ARRAYS=0` restores the previous behavior. Both pbuffer
-and FBO rendering tests passed with both settings. AXP performance awaits
-the next race.
+and FBO rendering tests passed with both settings. The verified AXP race
+averaged 10.9 fps at 747 draws/frame. Sampled driver draw wall time fell from
+40.14 to 33.14 us/draw, and geometry preparation from 3.62 to 3.33 us/draw.
+CPU utilization was 0.91 cores in both runs. The direct VBO path is retained
+provisionally because the final race window contained lighter scenes and the
+1% low fell slightly. Three audio underruns were recorded, versus two before.
 
-Where things stand (0.17.58): approximately 10 fps in Silverstone, 15-20 fps in
+0.17.60 caches the vertex-program lookup within each draw and derives the
+native D3DCOLOR swizzle mask during the existing attribute-validation pass.
+The cache is refreshed when texture-coordinate scaling changes and reset at
+each draw. `RECOMP_NV2A_GL_VP_DRAW_CACHE=0` restores the reference path.
+
+Where things stand (0.17.59): approximately 10-11 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.
