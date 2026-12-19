@@ -124,9 +124,19 @@ releases its duplicate file handle before publishing completion, and a
 share-conflicted open is retried when the queue has already drained. A polling
 and exclusive-reopen regression failed after 53 iterations on 0.17.57 and
 passed all 512 with the fix. DirtyDisc_Fatal logs the original guest caller and
-asset name. AXP startup and race performance remain to be verified.
+asset name. The fresh AXP race verified the deployed 0.17.58 executable via
+`run_forza_xp.cmd` and completed without the dirty-disc screen. Over the last
+60 seconds of Silverstone Short, it averaged 9.8 fps (1% low 3.5, 0.1% low 1.8,
+p99 197 ms), at 765 draws/frame. Two slow screenshot readbacks contributed
+460 and 426 ms stalls. The 0.17.56 run was 9.9 fps at 754 draws/frame.
 
-Where things stand (0.17.56): approximately 10 fps in Silverstone, 15-20 fps in
+0.17.59 extends direct vertex-array submission to contiguous vertices in
+resident VBOs, bypassing element-buffer lookup, binding and index rebasing.
+`RECOMP_NV2A_GL_VBO_DRAW_ARRAYS=0` restores the previous behavior. Both pbuffer
+and FBO rendering tests passed with both settings. AXP performance awaits
+the next race.
+
+Where things stand (0.17.58): approximately 10 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.
