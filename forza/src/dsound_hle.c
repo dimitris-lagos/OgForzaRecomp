@@ -64,6 +64,7 @@
 #include <string.h>
 
 #include "recomp_types.h"
+#include "recomp_manual_memory.h"
 #include "dsound_hle.h"
 #include "apu_xaudio2.h"
 #include "apu_wav.h"

@@ -52,6 +52,7 @@ extern volatile uint64_t g_icall_count;
  * "extern uint32_t g_eax" this file had declared a different variable kind
  * and is gone. */
 #include "recomp_types.h"
+#include "recomp_manual_memory.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -606,19 +607,21 @@ static void fz_vis_config(void)
  * px*x + r, summed in that order (the sixth adds z*pz + y*py first: the same
  * value, since a sum of two floats does not depend on their order). Unordered
  * compares are "inside", as the jbe/ja there. 1 = outside. */
-static int fz_frustum_culls(uint32_t fr, uint32_t c, float r)
+static int fz_frustum_culls(uint32_t c, float r)
 {
     float x = MEMF(c), y = MEMF(c + 4), z = MEMF(c + 8);
-    uint32_t p = fr + 0xECu;
+    /* The only caller uses the game's frustum at 0x005DA250. Its six
+     * planes form one contiguous 96-byte region in the guest mapping. */
+    const volatile float *plane = (const volatile float *)XBOX_PTR(0x005DA250u + 0xECu);
     int i;
-    for (i = 0; i < 6; i++, p += 0x10u) {
-        float s = MEMF(p + 4) * y;
-        float t = MEMF(p + 8) * z;
+    for (i = 0; i < 6; i++, plane += 4) {
+        float s = plane[1] * y;
+        float t = plane[2] * z;
         s = s + t;
-        t = MEMF(p) * x;
+        t = plane[0] * x;
         s = s + t;
         s = s + r;
-        if (MEMF(p + 0xC) > s)
+        if (plane[3] > s)
             return 1;
     }
     return 0;
@@ -651,7 +654,7 @@ static int fz_vis_native(uint32_t obj)
                && fz_detail_value[FZ_D_CULL] * fz_detail_value[FZ_D_CULL] * d2 > r * r) {
         return 0;
     }
-    if (MEM8(0x00534C3Au) && MEM8(0x005DA3A0u) && fz_frustum_culls(0x005DA250u, obj + 4, r))
+    if (MEM8(0x00534C3Au) && MEM8(0x005DA3A0u) && fz_frustum_culls(obj + 4, r))
         return 0;
     if (MEM32(obj + 0x18) & 0x3C0u)        /* distance bands */
         return -1;
