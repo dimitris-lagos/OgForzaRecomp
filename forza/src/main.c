@@ -994,6 +994,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             recomp_launcher_add_title_setting("Sound engine", "audio_engine", "FZ_DSOUND",
                                               snd_names, snd_values, 2);
         }
+        /* DirectSound effects (FZ_DSOUND_FX, dsound_hle.c): the full mix
+         * (direction filters, reverb, 8-tap resampling) or the light one
+         * the old-PC launch script uses. Applies to the DirectSound engine. */
+        {
+            static const char *const fx_names[] = {
+                "Full (direction filters, reverb)", "Light (old PCs: no effects)" };
+            static const char *const fx_values[] = { "", "0" };
+            recomp_launcher_add_title_setting("DirectSound effects", "dsound_fx", "FZ_DSOUND_FX",
+                                              fx_names, fx_values, 2);
+        }
         /* Track textures: the title streams full-size textures only for the
          * few zones of the track around the car and draws 32x32 stand-ins
          * elsewhere; with 128 MB (devkit size) the resource heap can hold
