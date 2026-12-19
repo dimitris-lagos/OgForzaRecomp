@@ -115,6 +115,10 @@ Runtime commits are in the xboxrecomp fork, game commits here.
 | 0.17.56 | Register-combiner decoding deferred until a cached value changes; matching setup retained on constant-only draws |
 | 0.17.57 | Vertex attribute descriptors skip redundant clearing and format/current-value work; reference switch `RECOMP_PB_ATTR_FAST=0` |
 
+0.17.57 reached the dirty-disc screen during AXP startup, before a race could be
+measured. The verified 0.17.56 executable was restored. The dirty-disc cause is
+still under investigation.
+
 Where things stand (0.17.56): approximately 10 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
