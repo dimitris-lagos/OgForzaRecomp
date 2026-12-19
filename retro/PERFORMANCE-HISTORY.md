@@ -60,6 +60,8 @@ DirectSound mixer (light path), lowest detail settings (`run_forza_xp.cmd`).
 | 01756 | 0.17.56 | SilverstoneShort | 754 | 9.9 | 4.2 | 3.4 | 100.9 | 197 | 296 | 0.92 | 0.04 | 0.47 | 0.31 |
 | 01758 | 0.17.58 | SilverstoneShort | 765 | 9.8 | 3.5 | 1.8 | 101.7 | 197 | 544 | 0.91 | 0.04 | 0.47 | 0.30 |
 | 01759 | 0.17.59 | SilverstoneShort | 747 | 10.9 | 3.4 | 1.9 | 92.1 | 184 | 521 | 0.91 | 0.05 | 0.47 | 0.31 |
+| 01760 | 0.17.60 | SilverstoneShort | 816 | 10.0 | 3.6 | 1.8 | 100.4 | 186 | 541 | 0.91 | 0.04 | 0.45 | 0.32 |
+| 01761 | 0.17.61 | SilverstoneShort | 795 | 10.0 | 3.6 | 1.8 | 99.7 | 192 | 569 | 0.91 | 0.05 | 0.45 | 0.31 |
 
 Notes on single rows:
 
@@ -77,6 +79,10 @@ Notes on single rows:
 - 01756: verified the installed executable and the standard OpenGL/light
   DirectSound launcher. Silverstone Short had 12% more draws per frame than
   72-v01754, so the FPS difference does not isolate a version effect.
+- 01761: the final minute includes regularly paced post-race menu frames.
+  The row uses the 60 seconds ending at flip 2445, the final complete
+  race interval. At equivalent full-race boundaries 01759 and 01760
+  averaged 10.24 and 9.96 fps, respectively.
 
 ## What each version changed
 
@@ -161,9 +167,23 @@ native instructions to scanning and fast/bulk method dispatch; the training
 workload differs from AXP. A native 32-word packet benchmark measured 2.34x
 constant and 2.12x program upload speed. The segmented DMA walk, backend
 contract, raw shader contents and generation comparisons passed. Disable
-packet processing with `RECOMP_PB_UPLOAD_RUN=0`. AXP race result pending.
+packet processing with `RECOMP_PB_UPLOAD_RUN=0`.
 
-Where things stand (0.17.61 candidate): approximately 10-11 fps in Silverstone, 15-20 fps in
+The verified 0.17.61 AXP race (20:48:37 to 20:52:23, exit 0) averaged
+10.03 fps over the final full-race minute, at 795 draws/frame. CPU was
+0.907 cores (kernel 0.048); the busiest threads used 0.454 and 0.307.
+The comparable 0.17.60 interval averaged 9.96 fps, 0.911 cores and
+816 draws/frame. One WaveOut underrun versus two. These freely driven
+races show no reliable FPS improvement. The packet implementation is
+retained provisionally given the targeted benchmark and replay tests.
+
+0.17.62 adds an editable Low PC launcher preset, the audio output selector,
+and a pushbuffer upload batching switch. Selecting Low PC sets the old-PC
+graphics/audio choices, and manual edits return the preset to Custom.
+Local Win32 controls and saved preset reapplication passed. XP x86 build
+passed the 5.01 subsystem and SSE1 compatibility checks.
+
+Where things stand (0.17.62): approximately 10-11 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.

@@ -1079,6 +1079,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             recomp_launcher_add_title_diagnostic("Second view draw distance", "short_view",
                                                  "FZ_SHORT_VIEW_LIMIT", view_names, view_values, 2);
         }
+        /* Match the low-detail XP race settings while keeping every option editable. */
+        recomp_launcher_set_title_low_pc("car_lod", "original");
+        recomp_launcher_set_title_low_pc("track_lod", "original");
+        recomp_launcher_set_title_low_pc("cube_faces", "1");
+        recomp_launcher_set_title_low_pc("cube_cull", "0.1");
+        recomp_launcher_set_title_low_pc("world_cull", "0.03");
+        recomp_launcher_set_title_low_pc("far_cars", "0.4");
+        recomp_launcher_set_title_low_pc("proj_shadows", "0");
+        recomp_launcher_set_title_low_pc("audio_distance", "original");
+        recomp_launcher_set_title_low_pc("audio_engine", "1");
+        recomp_launcher_set_title_low_pc("dsound_fx", "0");
+        recomp_launcher_set_title_low_pc("track_tex", "original");
+        recomp_launcher_set_title_low_pc("tex_pack", "off");
     }
     if (!recomp_launcher_run("Forza Motorsport"))
         return 0;
