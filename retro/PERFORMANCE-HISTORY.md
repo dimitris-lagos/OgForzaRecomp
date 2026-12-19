@@ -183,7 +183,18 @@ graphics/audio choices, and manual edits return the preset to Custom.
 Local Win32 controls and saved preset reapplication passed. XP x86 build
 passed the 5.01 subsystem and SSE1 compatibility checks.
 
-Where things stand (0.17.62): approximately 10-11 fps in Silverstone, 15-20 fps in
+The 0.17.62 active binary was verified on AXP. Its menu settings show the
+new option keys, but logging was disabled and the race logs matched the
+previous 0.17.61 run byte-for-byte. No new FPS or CPU metrics are available.
+
+0.17.63 tests a more aggressive rendering workload reduction through the
+existing title settings: reflection size cull 0.2 (was 0.1), track object
+size cull 0.06 (was 0.03), and car LOD scale 0.2 (was 0.4). The three
+settings offer original, previous fast and aggressive levels independently.
+The Low PC preset and standard AXP launcher select the aggressive levels.
+Expect stronger distant-object and car simplification. AXP benefit is pending.
+
+Where things stand (0.17.63): approximately 10-11 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.
