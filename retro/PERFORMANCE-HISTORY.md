@@ -1,0 +1,114 @@
+# Performance history on the old PC
+
+Every measured run of the port on the reference old PC, per version, with what
+each version changed. The machine: Athlon XP 2600+ (SSE only, one core),
+nForce2, GeForce4 Ti 4200 64 MB on AGP, 1 GB RAM, Windows XP, OpenGL back end,
+DirectSound mixer (light path), lowest detail settings (`run_forza_xp.cmd`).
+
+## How to read the table
+
+- **Window:** the last 60 s of frame times (`frame_stats.py`) and the last six
+  10-second report lines of the log, so loading at the start is left out.
+- **fps / frame ms:** mean, 1% low and minimum fps; mean, 99th percentile and
+  maximum frame time. A value marked `*` is the runtime's own `[GPU] fps` line
+  (no frame-time file in that run).
+- **CPU cores:** the whole process over the window (1.00 = the single core
+  fully busy); kernel cores is the part spent in Windows; thread 1 / thread 2
+  are the two busiest threads (in a race: the title's game thread and the
+  graphics executor).
+- **Compare like with like.** Runs differ in track and in what is on screen:
+  draws per frame is the best measure of how heavy the scene was. Silverstone
+  Short with 8 cars is the replay used as the benchmark from 0.17.28 to
+  0.17.45; the Vancouver rows are races driven by hand, so their content
+  differs from run to run. A single run varies by about +-1.5 fps.
+
+## Results
+
+| Run | Version | Track | Draws/frame | fps mean | 1% low | min | frame ms | p99 ms | max ms | CPU cores | kernel cores | thread 1 | thread 2 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 42-fifo-fix-race | ? | Vancouver | 2164 | 1.2 | 0.6 | 0.6 | 858.3 | 1486 | 1802 | 0.82 | 0.15 | 0.35 | 0.29 |
+| 43-card-long | ? | Vancouver | 2023 | 1.0 | 0.4 | 0.4 | 1019.1 | 2309 | 2456 | 0.83 | 0.13 | 0.38 | 0.29 |
+| 44-card-movie-fix | ? | Vancouver | 627 | 2.4 | 0.2 | 0.2 | 424.4 | 3755 | 5207 | 0.87 | 0.35 | 0.45 | 0.23 |
+| 45-clear-quad-directsound | ? | Vancouver | 1476 | 1.0 | 0.3 | 0.3 | 973.8 | 1957 | 3032 | 0.92 | 0.10 | 0.62 | 0.15 |
+| 46-cube-faces-block-mixer | ? | Vancouver | 1245 | 2.5 | 1.2 | 1.2 | 394.4 | 613 | 868 | 0.93 | 0.22 | 0.47 | 0.26 |
+| 47-gathered-01724 | 0.17.24 | Vancouver | 1545 | 3.9* | - | - | - | - | - | 0.91 | 0.13 | 0.46 | 0.24 |
+| 48-package-01725 | 0.17.25 | Vancouver | 585 | 6.0 | 0.5 | 0.4 | 166.1 | 884 | 2565 | 0.91 | 0.23 | 0.48 | 0.24 |
+| 49-faces-01726 | 0.17.26 | Vancouver | 771 | 9.1 | 3.5 | 1.7 | 109.8 | 201 | 585 | 0.92 | 0.10 | 0.45 | 0.32 |
+| 51-01727 | 0.17.27 | Vancouver | 804 | 11.3 | 3.7 | 2.1 | 88.7 | 213 | 477 | 0.90 | 0.14 | 0.51 | 0.28 |
+| 52-ways | 0.17.28 | SilverstoneShort | 677 | 10.1 | 3.4 | 1.8 | 98.9 | 150 | 544 | 0.90 | 0.10 | 0.39 | 0.30 |
+| 53-ways-cycle | 0.17.28 | SilverstoneShort | 661 | 11.2 | 3.3 | 1.8 | 89.6 | 149 | 554 | 0.90 | 0.09 | 0.39 | 0.33 |
+| 54-01732 | 0.17.32 | SilverstoneShort | 663 | 12.3 | 3.7 | 1.9 | 81.4 | 124 | 527 | 0.91 | 0.11 | 0.40 | 0.35 |
+| 55-01733 | 0.17.33 | SilverstoneShort | 141 | 55.8 | 6.6 | 0.7 | 17.9 | 29 | 1372 | 0.80 | 0.11 | 0.44 | 0.32 |
+| 56-01734 | 0.17.34 | SilverstoneShort | 784 | 11.2 | 2.7 | 1.9 | 89.2 | 138 | 526 | 0.90 | 0.10 | 0.42 | 0.34 |
+| 57-01735 | 0.17.35 | SilverstoneShort | 813 | 12.5 | 3.9 | 2.0 | 80.1 | 121 | 492 | 0.90 | 0.12 | 0.42 | 0.33 |
+| 58-01736 | 0.17.36 | SilverstoneShort | 759 | 9.3 | 2.3 | 1.8 | 107.6 | 224 | 551 | 0.91 | 0.10 | 0.46 | 0.32 |
+| 59-01737 | 0.17.37 | Vancouver | 1476 | 11.0 | 0.3 | 0.2 | 90.8 | 608 | 5887 | 0.92 | 0.10 | 0.62 | 0.15 |
+| 60-01737 | 0.17.37 | Vancouver | 1476 | 9.4 | 1.3 | 0.9 | 106.5 | 535 | 1055 | 0.92 | 0.10 | 0.62 | 0.15 |
+| 61-01737 | 0.17.37 | SilverstoneShort | 698 | 9.9 | 1.9 | 1.8 | 101.5 | 284 | 554 | 0.92 | 0.11 | 0.47 | 0.30 |
+| 62-01739 | 0.17.39 | SilverstoneShort | 757 | 10.2 | 3.1 | 1.8 | 98.5 | 231 | 554 | 0.92 | 0.10 | 0.46 | 0.33 |
+| 66-01743 | 0.17.43 | SilverstoneShort | 676 | 9.9* | - | - | - | - | - | 0.92 | 0.08 | 0.49 | 0.29 |
+| 68-01745 | 0.17.45 | Nurburgring | 493 | 17.3* | - | - | - | - | - | 0.92 | 0.13 | 0.64 | 0.20 |
+| 70-prof | 0.17.47 | Vancouver | 543 | 17.7 | 7.3 | 5.3 | 56.5 | 107 | 190 | 0.89 | 0.11 | 0.44 | 0.36 |
+| fast-off | 0.17.48, new switches off | Vancouver | 589 | 15.9 | 6.0 | 2.1 | 62.7 | 109 | 475 | 0.89 | 0.09 | 0.45 | 0.35 |
+| 71-fast | 0.17.48 | Vancouver | 524 | 19.1 | 7.1 | 4.9 | 52.5 | 99 | 205 | 0.88 | 0.03 | 0.42 | 0.38 |
+| 01750 | 0.17.50 | Vancouver | 550 | 15.8 | 5.1 | 2.2 | 63.4 | 121 | 456 | 0.89 | 0.05 | 0.41 | 0.36 |
+| 01751 | 0.17.51 | Vancouver | 567 | 17.6 | 5.9 | 2.0 | 56.7 | 101 | 492 | 0.89 | 0.04 | 0.44 | 0.36 |
+| 01752 | 0.17.52 | Vancouver | 538 | 17.8 | 7.7 | 5.1 | 56.2 | 97 | 195 | 0.88 | 0.04 | 0.45 | 0.35 |
+| 01753 | 0.17.53 | Vancouver | 590 | 16.2 | 5.4 | 2.1 | 61.6 | 108 | 471 | 0.88 | 0.05 | 0.44 | 0.34 |
+| 72-v01754 | 0.17.54 | SilverstoneShort | 676 | 10.2 | 3.5 | 2.0 | 98.5 | 192 | 508 | 0.91 | 0.04 | 0.48 | 0.29 |
+| 73-v01754-vancouver | 0.17.54 | Vancouver | 572 | 15.1 | 4.2 | 1.7 | 66.1 | 123 | 582 | 0.84 | 0.06 | 0.43 | 0.30 |
+
+Notes on single rows:
+
+- 42-46: before 0.17.24, the first working runs (texture and DirectSound work).
+- 55 (0.17.33): 141 draws a frame, not the same stretch of the replay.
+- 58 (0.17.36): the race clock follows real time from here (`FZ_TIME_STEP=measured`);
+  more physics steps a second, so fewer frames.
+- 59-60 (0.17.37): the sampling profiler stalled the game (fixed in 0.17.38).
+- 66: the logs of 66 (0.17.43) and 67 (0.17.45) are the same file; one row.
+- 63-65, 69: no race (dirty-disc error from the 0.17.40 vsync change, then the
+  0.17.46 window format); left out.
+- "0.17.48, new switches off" is the 0.17.48 exe with
+  `RECOMP_NV2A_GL_IBO_RAW_CACHE=0 RECOMP_NV2A_GL_FAST_CLOCK=0`: the A/B of
+  0.17.48 (kernel cores 0.09 -> 0.03, fps level within the run-to-run spread).
+
+## What each version changed
+
+Runtime commits are in the xboxrecomp fork, game commits here.
+
+| Version | Change |
+|---|---|
+| 0.17.24 | GeForce4 path gathered: register combiners and texture shaders as ARB fragment programs (`RECOMP_NV2A_GL_NVRC=emu`), fewer GL calls, combiner constants only when changed |
+| 0.17.25 | Light DirectSound mixer, cheaper draw set-up, settings to draw less (reflections, small objects, far cars, projected shadows) |
+| 0.17.26 | Reflections: one cube face a frame, each in turn |
+| 0.17.27 | Four hot game functions in C; physics sphere test first; fence wait sleeps |
+| 0.17.28 | One processor: no spinning in the executor, cheaper combiner set-up; experiment with ways to draw repeated batches (removed later) |
+| 0.17.29 | Cheaper set-up of each draw for the OpenGL back end |
+| 0.17.30 | Combiners: only the parts the result depends on are sent |
+| 0.17.31 | Periodic reports no longer make a long frame; physics pairs |
+| 0.17.32 | DirectSound mixer at half the cost, same output |
+| 0.17.33 | Driver refusals logged; fit a 64 MB card; DXT textures from a copy (stop-gap) |
+| 0.17.34 | Black grass fixed (a drawn surface's old memory is not that surface) |
+| 0.17.35 | Profile-guided optimisation of the game build (+13% on the old PC) |
+| 0.17.36 | Cheaper 32-bit arithmetic in the lifted code; tick clock on one processor; race clock follows real time |
+| 0.17.37 | Physics: a body tested against the loose track objects four at a time (each step tested ~7,750 pairs) |
+| 0.17.38 | DXT volume textures decoded a whole image at a time |
+| 0.17.39 | Index buffers on the card for draws whose vertices are there |
+| 0.17.40 | Window swaps without vsync (broke the old PC: reverted in 0.17.42) |
+| 0.17.41 | In-place file I/O waits for queued requests |
+| 0.17.42 | Vsync back on by default |
+| 0.17.43-45 | Settings window: fits the screen, OpenGL choice, low-detail settings |
+| 0.17.46 | Window pixel format without depth (broke the old PC: reverted in 0.17.47) |
+| 0.17.47 | The driver's pixel format again |
+| 0.17.48 | Original index lists reused; cheaper host clock in the GL back end |
+| 0.17.49 | Element buffer bindings kept across indexed draws |
+| 0.17.50 | Contiguous client vertex arrays drawn directly |
+| 0.17.51 | No redundant synchronisation in framebuffer readback |
+| 0.17.52 | Combiner analysis reused; no repeated VBO eviction scans |
+| 0.17.53 | Index ranges and bulk pushbuffer geometry (SSE1) |
+| 0.17.54 | Fixed guest memory base in the native game and sound code |
+
+Where things stand (0.17.54): 10 fps in Silverstone with 8 cars, 15-20 fps in
+lighter Vancouver races. The single core is always full (0.84-0.92 cores);
+since 0.17.48 the game thread, not the graphics executor, is the larger of
+the two.

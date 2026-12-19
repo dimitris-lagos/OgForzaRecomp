@@ -2,9 +2,10 @@
 
 The port also runs on period hardware: Athlon XP / Pentium 4 HT, nForce2,
 GeForce3/4 Ti (OpenGL), Sound Blaster Live!/Audigy with OpenAL, Windows XP SP3.
-It is experimental: about 2 fps in a race on an Athlon XP + GeForce4 Ti 4200,
-with sound on the card. Most of the cost is the graphics executor (~170 us of
-CPU per draw).
+It is experimental: about 10 fps in a race with 8 cars (15-20 with fewer cars
+or lighter tracks) on an Athlon XP + GeForce4 Ti 4200,
+with sound on the card. The single core is full: the game thread and the graphics executor
+take most of it. Measured runs, per version: [PERFORMANCE-HISTORY.md](PERFORMANCE-HISTORY.md).
 
 ## Scripts
 
