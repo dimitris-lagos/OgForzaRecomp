@@ -64,8 +64,16 @@ DirectSound mixer (light path), lowest detail settings (`run_forza_xp.cmd`).
 | 01761 | 0.17.61 | SilverstoneShort | 795 | 10.0 | 3.6 | 1.8 | 99.7 | 192 | 569 | 0.91 | 0.05 | 0.45 | 0.31 |
 | 01764 | 0.17.64 | SilverstoneShort | 749 | 10.1 | 3.4 | 1.7 | 99.4 | 209 | 603 | 0.91 | 0.05 | 0.46 | 0.31 |
 | 01764-perfphase | 0.17.64 (diagnostic) | SilverstoneShort | 634 | 10.6 | 3.2 | 1.9 | 94.7 | 208 | 531 | 0.92 | 0.04 | 0.48 | 0.29 |
+| ab-leaves-A2 | 0.17.64 (PGO, A side) | SilverstoneShort | 752 | 10.4 | 3.9 | 3.4 | 96.2 | 210 | 295 | 0.92 | 0.04 | 0.48 | 0.30 |
+| ab-leaves-B1 | 0.17.65 (native leaves) | SilverstoneShort | 743 | 10.3 | 3.8 | 2.8 | 97.4 | 193 | 356 | 0.92 | 0.05 | 0.47 | 0.31 |
+| w3mix-A | 0.17.65 (mixer switches off) | SilverstoneShort | 690 | 10.4 | 4.0 | 1.7 | 96.1 | 188 | 599 | 0.91 | 0.04 | 0.47 | 0.29 |
+| w3mix-B | 0.17.65 (faster mixer) | SilverstoneShort | 694 | 10.8 | 3.9 | 1.7 | 92.6 | 196 | 572 | 0.91 | 0.04 | 0.49 | 0.30 |
 
 Notes on single rows:
+
+- w3mix-A / B (0.17.65, branch xp-audio-mix): the same exe with the five mixer switches off (A) and on (B, the default). Window 20-140 s after Restart (chase camera), cut by the mixer reports rather than the last 60 s, because run B played to the end of the replay. The mixer costs 1173 -> 900 ms per 10 s of sound (-23%) at 66 voices; its thread 0.10 -> 0.08 cores; 10.4 -> 10.8 fps, inside the +-1.5 fps a single run varies. The single core stays saturated (0.91 cores): the time the mixer frees goes to the game thread.
+
+- ab-leaves-A2 / B1 (0.17.65): nine small math functions of the simulation run as native C (bit-exact, `forza/tests/leaf_equiv`). On the dev PC they cut the game thread's time in the exe by 33%; on the XP they change nothing. Measured 20-140 s after Restart (chase camera): A 10.3 and 10.1 fps (two runs), B 10.0 fps; game thread 4.8 s per 10 s on both sides. A second B run was stopped after 21 s (9.9 fps). Kept, because the PC uses less CPU and the XP loses nothing. The next step for the XP is a rewrite of the render path, not more work on the simulation.
 
 - 01764-perfphase: the 0.17.64 build with one diagnostic switch. The replay cycled through three 30 s phases: as usual, a one-pixel scissor, and no draw calls. fps stayed at 10 with no pixels and reached ~13 with no draws, so the XP is not fill-bound. The table row averages all three phases.
 - 42-46: before 0.17.24, the first working runs (texture and DirectSound work).
