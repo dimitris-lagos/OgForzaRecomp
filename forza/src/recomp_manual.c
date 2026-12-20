@@ -55,12 +55,99 @@ extern volatile uint64_t g_icall_count;
 #include "recomp_manual_memory.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 
+extern void xbox_async_io_dump_recent(const char *why);   /* kernel.h */
+
+/* Same hash as the runtime's dump of recent reads (FNV-1a over 32-bit
+ * little-endian words, then the bytes left over), so the two compare. */
+static uint32_t fz_guest_hash(uint32_t va, uint32_t n)
+{
+    uint32_t h = 2166136261u, i = 0;
+    for (; i + 4 <= n; i += 4)
+        h = (h ^ MEM32(va + i)) * 16777619u;
+    for (; i < n; i++)
+        h = (h ^ MEM8(va + i)) * 16777619u;
+    return h;
+}
+
+/* n bytes at va lie in one area the diagnostics may read: RAM (up to
+ * 128 MB), the extended VirtualAlloc area or the contiguous window (the
+ * areas of fz_guest_ptr_ok below). */
+static int fz_guest_range_ok(uint32_t va, uint32_t n)
+{
+    static const uint32_t area[3][2] = {
+        { 0x00010000u, 0x08000000u }, { 0x70000000u, 0x7FFE0000u }, { 0x80000000u, 0x88000000u },
+    };
+    int i;
+    for (i = 0; i < 3; i++)
+        if (va >= area[i][0] && va < area[i][1] && n <= area[i][1] - va)
+            return 1;
+    return 0;
+}
+
+/* CompressedFileInput, the reader the cache installer inflates DVD files
+ * through: +0x00 file handle, +0x04 start of the stream in the file, +0x08
+ * its length, +0x0C position of the next read, +0x14 read size, +0x18 the
+ * buffer being inflated, +0x1C the buffer being read into, +0x20 bytes valid
+ * in the first (the length the read asked for: the count it returned is
+ * never looked at), +0x24 length of the read in flight, +0x28 a read is in
+ * flight, +0x29 compressed, +0x2C z_stream (next_in, avail_in, total_in,
+ * next_out, avail_out, total_out, msg, state), +0x64 OVERLAPPED. Printed with
+ * a hash of each 0x800 bytes of the buffer being inflated, to compare with
+ * the file on the disc. */
+static void fz_dump_compressed_input(uint32_t self)
+{
+    uint32_t i, cur, valid, msg, state;
+    char text[96];
+
+    if (!fz_guest_range_ok(self, 0x78)) {
+        fprintf(stderr, "[FORZA]   CompressedFileInput this=0x%08X: not in guest memory\n", self);
+        return;
+    }
+    fprintf(stderr, "[FORZA]   CompressedFileInput this=0x%08X:", self);
+    for (i = 0; i < 0x78; i += 4)
+        fprintf(stderr, "%s%08X", (i % 0x20) ? " " : "\n[FORZA]     ", MEM32(self + i));
+    fputc('\n', stderr);
+
+    msg = MEM32(self + 0x2C + 0x18);
+    text[0] = '\0';
+    if (fz_guest_range_ok(msg, sizeof(text))) {
+        for (i = 0; i < sizeof(text) - 1 && (text[i] = (char)MEM8(msg + i)) != 0; i++)
+            ;
+        text[i] = '\0';
+    }
+    fprintf(stderr, "[FORZA]   z_stream: avail_in=%u total_in=%u avail_out=%u total_out=%u msg=\"%s\"\n",
+            MEM32(self + 0x30), MEM32(self + 0x34), MEM32(self + 0x3C), MEM32(self + 0x40), text);
+    state = MEM32(self + 0x2C + 0x1C);
+    if (fz_guest_range_ok(state, 0x40)) {
+        fprintf(stderr, "[FORZA]   inflate state 0x%08X:", state);
+        for (i = 0; i < 0x40; i += 4)
+            fprintf(stderr, " %08X", MEM32(state + i));
+        fputc('\n', stderr);
+    }
+
+    cur = MEM32(self + 0x18);
+    valid = MEM32(self + 0x20);
+    if (!fz_guest_range_ok(cur, valid) || valid > 0x100000u)
+        return;
+    fprintf(stderr, "[FORZA]   buffer 0x%08X: %u bytes valid, next_in at +0x%X, hash=%08X; per 0x800:",
+            cur, valid, MEM32(self + 0x2C) - cur, fz_guest_hash(cur, valid));
+    for (i = 0; i < valid; i += 0x800)
+        fprintf(stderr, "%s%08X", (i % 0x8000) ? " " : "\n[FORZA]     ",
+                fz_guest_hash(cur + i, valid - i < 0x800 ? valid - i : 0x800));
+    fputc('\n', stderr);
+}
+
 /* DirtyDisc_Fatal copies this name into g_DirtyDiscFile before displaying
  * the error screen. Record the original guest caller and asset immediately,
- * including when the user closes the window from that screen. */
+ * including when the user closes the window from that screen. The calls come
+ * through sub_0025DD40, which keeps the caller's ebp and esi. From
+ * CompressedFileInput the object is in ebp after a failed inflate
+ * (0x0028352C) and in esi after a failed read or wait (0x00283255,
+ * 0x0028330C); the asynchronous reads before it come from the runtime. */
 void sub_0025D620_enter(void)
 {
     uint32_t path = MEM32(g_esp + 4);
+    uint32_t caller = MEM32(g_esp);
     char name[261];
     unsigned i = 0;
 
@@ -72,9 +159,13 @@ void sub_0025D620_enter(void)
         }
     }
     name[i] = '\0';
-    fprintf(stderr, "[FORZA] DirtyDisc_Fatal caller=0x%08X file=\"%s\"\n",
-            MEM32(g_esp), name);
+    fprintf(stderr, "[FORZA] DirtyDisc_Fatal caller=0x%08X file=\"%s\"\n", caller, name);
+    if (caller == 0x0028352Cu)
+        fz_dump_compressed_input(g_seh_ebp);
+    else if (caller == 0x00283255u || caller == 0x0028330Cu)
+        fz_dump_compressed_input(g_esi);
     fflush(stderr);
+    xbox_async_io_dump_recent("DirtyDisc_Fatal");
 }
 
 /* ── Manual function overrides ─────────────────────────────── */
