@@ -62,9 +62,12 @@ DirectSound mixer (light path), lowest detail settings (`run_forza_xp.cmd`).
 | 01759 | 0.17.59 | SilverstoneShort | 747 | 10.9 | 3.4 | 1.9 | 92.1 | 184 | 521 | 0.91 | 0.05 | 0.47 | 0.31 |
 | 01760 | 0.17.60 | SilverstoneShort | 816 | 10.0 | 3.6 | 1.8 | 100.4 | 186 | 541 | 0.91 | 0.04 | 0.45 | 0.32 |
 | 01761 | 0.17.61 | SilverstoneShort | 795 | 10.0 | 3.6 | 1.8 | 99.7 | 192 | 569 | 0.91 | 0.05 | 0.45 | 0.31 |
+| 01764 | 0.17.64 | SilverstoneShort | 749 | 10.1 | 3.4 | 1.7 | 99.4 | 209 | 603 | 0.91 | 0.05 | 0.46 | 0.31 |
+| 01764-perfphase | 0.17.64 (diagnostic) | SilverstoneShort | 634 | 10.6 | 3.2 | 1.9 | 94.7 | 208 | 531 | 0.92 | 0.04 | 0.48 | 0.29 |
 
 Notes on single rows:
 
+- 01764-perfphase: the 0.17.64 build with one diagnostic switch. The replay cycled through three 30 s phases: as usual, a one-pixel scissor, and no draw calls. fps stayed at 10 with no pixels and reached ~13 with no draws, so the XP is not fill-bound. The table row averages all three phases.
 - 42-46: before 0.17.24, the first working runs (texture and DirectSound work).
 - 55 (0.17.33): 141 draws a frame, not the same stretch of the replay.
 - 58 (0.17.36): the race clock follows real time from here (`FZ_TIME_STEP=measured`);
@@ -194,7 +197,18 @@ settings offer original, previous fast and aggressive levels independently.
 The Low PC preset and standard AXP launcher select the aggressive levels.
 Expect stronger distant-object and car simplification. AXP benefit is pending.
 
-Where things stand (0.17.63): approximately 10-11 fps in Silverstone, 15-20 fps in
+0.17.64 adds dirty-disc evidence only: the kernel logs short asynchronous
+reads and keeps the last requests for an error report, and the game reports
+the compressed-file reader's state on a dirty-disc error. The AXP run
+(Silverstone Short replay, 8 cars, aggressive 0.17.63 detail settings) had no
+dirty-disc error. Over the last 60 s it averaged 10.1 fps (1% low 3.4,
+p99 209 ms) at 749 draws/frame, 0.91 cores. Per 10 s of the replay the game
+thread used 4.7 s, the graphics executor 3.0 s (about 42 us of driver time
+per draw) and the DirectSound mixer 1.1 s. The aggressive detail settings show
+no measurable gain over 0.17.61 (795 draws/frame, 10.0 fps). This run is the
+baseline for the work toward 25 fps on this replay.
+
+Where things stand (0.17.64): approximately 10 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.
