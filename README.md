@@ -110,5 +110,11 @@ upstream to [sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp).
 
 ## License
 
-MIT, like xboxrecomp. Forza Motorsport is a trademark of Microsoft; this
-project contains none of the game's code or data.
+MIT (see `LICENSE`). Parts that follow other projects are listed in `NOTICE`.
+The xboxrecomp submodule has its own licences: MIT, with files from xemu under
+the LGPL.
+
+Forza Motorsport is a trademark of Microsoft; this project is not affiliated
+with it. The repository holds none of the game's files and no code generated
+from them. Some of the game's functions are replaced by versions written by
+hand (`forza/src/recomp_manual.c`).

@@ -2737,6 +2737,10 @@ void sub_00287E40(void)
  *                  lencode +0x44, distcode +0x48, lenbits +0x4C, distbits +0x50
  *   code entries:  op (byte 0), bits (byte 1), val (bytes 2-3)
  * and the three messages at the title's own strings.
+ *
+ * An altered version of zlib's inflate_fast (inffast.c), not the original:
+ * Copyright (C) 1995-2003 Jean-loup Gailly and Mark Adler, zlib licence, full
+ * text in NOTICE.
  *   FZ_INFLATE_LIFTED=1  run the lifted body instead
  *   FZ_INFLATE_CHECK=1   run both on the first 400 calls, report any difference */
 extern void sub_0025B3B0_gen(void);
