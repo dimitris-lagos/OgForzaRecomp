@@ -1004,6 +1004,17 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             recomp_launcher_add_title_setting("DirectSound effects", "dsound_fx", "FZ_DSOUND_FX",
                                               fx_names, fx_values, 2);
         }
+        /* The page's "Audio" section starts with the sound engine, and lists
+         * only what the chosen one reads: the APU's DSP, its effects engine
+         * and its output log need the emulated APU, the DirectSound effects
+         * the other. Both use the 3D distance (it is in the title's own 3D
+         * calculation) and the output. */
+        recomp_launcher_place_title_setting("audio_engine", "audio_dsp");
+        recomp_launcher_place_title_setting("dsound_fx", "audio_dsp");
+        recomp_launcher_place_title_setting("audio_distance", "audio_output");
+        recomp_launcher_show_only_with("audio_dsp", "audio_engine", "0");
+        recomp_launcher_show_only_with("audio_host", "audio_engine", "0");
+        recomp_launcher_show_only_with("dsound_fx", "audio_engine", "1");
         /* Track textures: the title streams full-size textures only for the
          * few zones of the track around the car and draws 32x32 stand-ins
          * elsewhere; with 128 MB (devkit size) the resource heap can hold

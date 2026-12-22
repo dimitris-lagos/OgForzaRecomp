@@ -5,6 +5,26 @@ before they were proposed upstream. Kept from the port's earlier README.
 
 ### Unreleased
 
+**Settings window**
+
+- **The sound engine is the first row under "Audio", and the rows below follow
+  it.** It used to sit under "Game", and the settings of both engines were
+  listed whichever was chosen. The emulated Xbox sound chip lists its DSP
+  effects, the effects engine while those are on, and on the Diagnostics page
+  the audio output log; DirectSound lists its own effects. The distance of the
+  engine sounds and the output are there with both. A row that is not listed
+  keeps its saved value. In `launcher.h`,
+  `recomp_launcher_place_title_setting()` puts a title's setting in one of the
+  runtime's sections, and `recomp_launcher_show_only_with()` ties a row to
+  another setting's value.
+- **With the DSP effects off, the OpenAL effects engine is off too.** It was
+  sent to the runtime whatever the effects setting said, and played the reverb.
+- **The graphics API list holds only what the build has.** The CMake options
+  `XBOXRECOMP_NV2A_GL` and `XBOXRECOMP_NV2A_D3D9` (both on by default) leave a
+  back end out, and its entry with it. Without Direct3D 11 on the PC the list
+  starts with OpenGL. `tests/launcher_settings` covers the order, the
+  conditions and the list for each combination.
+
 **Runtime: per-event diagnostics are capped by default**
 
 A sampling profile of one title put 48% of its main thread in `WriteFile` while

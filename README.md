@@ -59,7 +59,11 @@ Run `out\forza_recomp.exe`. A settings window opens first:
 - **Files**: the game folder is already set by the build. Optionally, your
   saves folder (`UDATA`, `TDATA`) and your console's key file (without it the
   game rejects saves written by your console; new saves work normally).
-- **Graphics**: resolution (up to 4K), anti-aliasing, vsync, frame rate.
+- **Graphics**: resolution (up to 4K), anti-aliasing, vsync, frame rate. The
+  graphics API list holds the ones your build has.
+- **Audio**: the sound engine comes first, either the Xbox's own sound chip
+  (emulated) or DirectSound on a software mixer. The rows below it are the
+  settings of the engine you chose; the other engine's keep their values.
 
 Everything the game writes (settings, logs, cache) goes to `out\runs\`.
 Xbox/XInput or SDL gamepads, or the keyboard (arrows, W/A/S/D, Enter, Esc).
