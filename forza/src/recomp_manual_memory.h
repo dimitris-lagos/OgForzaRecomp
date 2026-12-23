@@ -17,4 +17,18 @@
 #endif
 #endif
 
+/* n bytes at va lie in one area of guest memory: RAM (up to 128 MB), the
+ * extended VirtualAlloc area or the contiguous window. */
+static inline int fz_guest_range_ok(uint32_t va, uint32_t n)
+{
+    static const uint32_t area[3][2] = {
+        { 0x00010000u, 0x08000000u }, { 0x70000000u, 0x7FFE0000u }, { 0x80000000u, 0x88000000u },
+    };
+    int i;
+    for (i = 0; i < 3; i++)
+        if (va >= area[i][0] && va < area[i][1] && n <= area[i][1] - va)
+            return 1;
+    return 0;
+}
+
 #endif
