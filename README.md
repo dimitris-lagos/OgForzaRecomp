@@ -68,6 +68,14 @@ Run `out\forza_recomp.exe`. A settings window opens first:
 Everything the game writes (settings, logs, cache) goes to `out\runs\`.
 Xbox/XInput or SDL gamepads, or the keyboard (arrows, W/A/S/D, Enter, Esc).
 
+To end the game from its own menus: **Start** in the main, career, garage,
+options, scoreboards or Drivatar menu asks: A saves your profile and ends, Y
+ends without saving, B goes back (without a profile there is nothing to save,
+and A ends). **Quit Game** at the end of the pause menu in a race ends without
+saving. On the keyboard Start is Enter, and A, B, Y are Z, X, V; in those six
+menus Enter no longer selects an entry, Z does.
+`FZ_QUIT_MENU=0` in the environment gives the original menus.
+
 ## 4. Update
 
 ```

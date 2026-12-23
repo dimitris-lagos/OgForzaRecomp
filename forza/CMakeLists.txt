@@ -66,6 +66,7 @@ set(GAME_SOURCES
     src/main.c
     src/recomp_manual.c
     src/dsound_hle.c        # FZ_DSOUND: DirectSound in software
+    src/quit_menu.c         # "Quit Game" in the title's menus (FZ_QUIT_MENU)
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c
     # src/custom_renderer.c
@@ -103,6 +104,13 @@ target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 # The title's own run-log lines are the "Game log lines" of the settings
 # window (src/platform/recomp_log.h: RECOMP_LOG_GAME = 3).
 target_compile_definitions(${PROJECT_NAME} PRIVATE RECOMP_LOG_TU_CAT=3)
+
+# "Quit Game" in the title's menus ends the program; in a build with this off a
+# "yes" is logged and the menu comes back.
+option(FORZA_QUIT_MENU_EXIT "Let Quit Game end the program" ON)
+if(FORZA_QUIT_MENU_EXIT)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE FZ_QUIT_MENU_EXIT=1)
+endif()
 
 # Include paths for generated recomp headers
 target_include_directories(${PROJECT_NAME} PRIVATE

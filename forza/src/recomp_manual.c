@@ -54,6 +54,7 @@ extern volatile uint64_t g_icall_count;
 #include "recomp_types.h"
 #include "recomp_manual_memory.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
+#include "quit_menu.h"
 
 extern void xbox_async_io_dump_recent(const char *why);   /* kernel.h */
 
@@ -67,21 +68,6 @@ static uint32_t fz_guest_hash(uint32_t va, uint32_t n)
     for (; i < n; i++)
         h = (h ^ MEM8(va + i)) * 16777619u;
     return h;
-}
-
-/* n bytes at va lie in one area the diagnostics may read: RAM (up to
- * 128 MB), the extended VirtualAlloc area or the contiguous window (the
- * areas of fz_guest_ptr_ok below). */
-static int fz_guest_range_ok(uint32_t va, uint32_t n)
-{
-    static const uint32_t area[3][2] = {
-        { 0x00010000u, 0x08000000u }, { 0x70000000u, 0x7FFE0000u }, { 0x80000000u, 0x88000000u },
-    };
-    int i;
-    for (i = 0; i < 3; i++)
-        if (va >= area[i][0] && va < area[i][1] && n <= area[i][1] - va)
-            return 1;
-    return 0;
 }
 
 /* CompressedFileInput, the reader the cache installer inflates DVD files
@@ -4847,3 +4833,36 @@ void sub_003BAA40(void)
     }
     g_esp += 16;
 }
+
+/* ── "Quit Game" in the title's menus (quit_menu.c) ─────────── */
+
+/* What quit_menu.c calls: the lift keeps the names this file mentions. */
+extern void sub_000594D0(void);
+extern void sub_000777F0(void);
+extern void sub_00077AC0(void);
+extern void sub_00079610(void);
+extern void sub_0007C8F0(void);
+extern void sub_00085100(void);
+extern void sub_000851C0(void);
+extern void sub_00094E60(void);
+extern void sub_000960B0(void);
+extern void sub_000975F0(void);
+extern void sub_00097610(void);
+extern void sub_00124080(void);
+extern void sub_001298E0(void);
+extern void sub_00129BF0(void);
+extern void sub_00196C90(void);
+extern void sub_00196FE0(void);
+extern void sub_00271B00(void);
+extern void sub_00275B00(void);
+
+extern void sub_001935E0_gen(void);
+extern void sub_001A2110_gen(void);
+extern void sub_001A1060_gen(void);
+extern void sub_001988A0_gen(void);
+extern void sub_00197420_gen(void);
+void sub_001935E0(void) { if (!quit_menu_append()) sub_001935E0_gen(); }
+void sub_001A2110(void) { if (!quit_menu_choice()) sub_001A2110_gen(); }
+void sub_001A1060(void) { if (!quit_menu_answer()) sub_001A1060_gen(); }
+void sub_001988A0(void) { if (!quit_menu_front_end()) sub_001988A0_gen(); }
+void sub_00197420(void) { if (!quit_menu_popup_input()) sub_00197420_gen(); }
