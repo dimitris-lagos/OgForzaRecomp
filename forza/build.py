@@ -7,7 +7,8 @@
 media folders. Nothing is written into it. Everything this script makes goes
 under the checkout:
 
-    deps/    downloaded dependencies (capstone for Python, SDL3, the pad database)
+    deps/    downloaded dependencies (capstone for Python, SDL3, the Vulkan
+             headers, the pad database)
     work/    the lift pipeline's output (generated C) and the CMake build tree
     out/     the game: forza_recomp.exe, SDL3.dll, gamecontrollerdb.txt and
              runs/settings.ini pointing at <game folder>
@@ -44,6 +45,11 @@ SDL3_VERSION = "3.4.18"
 SDL3_URL = ("https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/"
             "SDL3-devel-3.4.18-VC.zip")
 SDL3_SHA256 = "78d84602ae616cfe26b33a73b7d3b9b6b56e8a6650e53d92c9c6ca938f747acd"
+# The headers the Vulkan back end is compiled with; no SDK is needed.
+VULKAN_VERSION = "1.3.282"
+VULKAN_URL = ("https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/"
+              f"v{VULKAN_VERSION}.zip")
+VULKAN_SHA256 = "25b867bca1ca2989d2529e645cd848e16bb7c6292bd62a7ce190af89aa671bdc"
 PADDB_URL = ("https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/"
              "22a98f6339abf4b6ca6cb061443a70e4f7ab252d/gamecontrollerdb.txt")
 PADDB_SHA256 = "0f17831b6a9e0e9fc2f52bf8ab1bef1d30ffd307d966c2118e556db345ea7e96"
@@ -156,9 +162,15 @@ def deps(dep_dir):
     if not (sdl_dir / "cmake" / "SDL3Config.cmake").exists():
         with zipfile.ZipFile(sdl_zip) as z:
             z.extractall(dep_dir)
+    vk_zip = dep_dir / f"Vulkan-Headers-{VULKAN_VERSION}.zip"
+    download(VULKAN_URL, vk_zip, VULKAN_SHA256)
+    vk_include = dep_dir / f"Vulkan-Headers-{VULKAN_VERSION}" / "include"
+    if not (vk_include / "vulkan" / "vulkan_core.h").exists():
+        with zipfile.ZipFile(vk_zip) as z:
+            z.extractall(dep_dir)
     paddb = dep_dir / "gamecontrollerdb.txt"
     download(PADDB_URL, paddb, PADDB_SHA256)
-    return pydir, sdl_dir / "cmake", paddb
+    return pydir, sdl_dir / "cmake", vk_include, paddb
 
 
 def pipeline(xbe, out, pydir):
@@ -281,7 +293,7 @@ def main():
         fail("xboxrecomp/ is empty: clone with --recurse-submodules, or run"
              " 'git submodule update --init' in this folder.")
     work = ROOT / "work"
-    pydir, sdl_cmake, paddb = deps(ROOT / "deps")
+    pydir, sdl_cmake, vk_include, paddb = deps(ROOT / "deps")
 
     gen = work / "pipeline" / "gen"
     if a.skip_pipeline and (gen / "recomp_funcs.h").exists():
@@ -297,6 +309,8 @@ def main():
     run([cmake, "-S", str(PROJECT), "-B", str(build), "-G", VS_GENERATORS[vs_major], "-A", "x64",
          f"-DXBOXRECOMP_DIR={XR}", f"-DRECOMP_GEN_DIR={gen}",
          f"-DFORZA_SDL3_DIR={sdl_cmake}", f"-DFORZA_PAD_DB={paddb}",
+         # Both: a build tree from before Vulkan keeps "off" in its cache.
+         "-DXBOXRECOMP_NV2A_VK=ON", f"-DXBOXRECOMP_VULKAN_INCLUDE={vk_include}",
          "-DXBOXRECOMP_BUILD_TESTS=OFF",
          f"-DFORZA_LTCG={'OFF' if a.no_ltcg else 'ON'}",
          f"-DFORZA_VOLATILE_ISO={'OFF' if a.no_ltcg else 'ON'}"],

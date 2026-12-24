@@ -1052,9 +1052,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 } while (n < 16 && FindNextFileA(h, &fd));
                 FindClose(h);
             }
-            if (n > 1)
+            if (n > 1) {
                 recomp_launcher_add_title_setting("Texture pack", "tex_pack", "RECOMP_TEX_PACK",
                                                   names, values, n);
+                recomp_launcher_show_only_with("tex_pack", "api", "d3d11");
+            }
         }
         /* The Diagnostics page: the project's logs (all off by default) and
          * the A/B switches of its native replacements (recomp_manual.c). */
@@ -1305,10 +1307,18 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         nv2a_gl_install_from_env();
     }
 
-    /* RECOMP_NV2A_BACKEND=vk: the Vulkan back end (XBOXRECOMP_NV2A_VK). */
+    /* RECOMP_NV2A_BACKEND=vk: the Vulkan back end (XBOXRECOMP_NV2A_VK). Where
+     * it cannot start (no Vulkan 1.3 driver, or left out of the build) the
+     * game is drawn with Direct3D 11, not on the CPU. */
     {
+        extern int nv2a_d3d11_install_from_env(void);
         extern int nv2a_vk_install_from_env(void);
-        nv2a_vk_install_from_env();
+        const char *be = getenv("RECOMP_NV2A_BACKEND");
+        if (be && (!_stricmp(be, "vk") || !_stricmp(be, "vulkan")) && !nv2a_vk_install_from_env()) {
+            fprintf(stderr, "Vulkan cannot start: drawing with Direct3D 11\n");
+            _putenv_s("RECOMP_NV2A_BACKEND", "d3d11");
+            nv2a_d3d11_install_from_env();
+        }
     }
 
     /* Step 6: Initialize stack */

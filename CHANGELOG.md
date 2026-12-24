@@ -28,10 +28,19 @@ before they were proposed upstream. Kept from the port's earlier README.
 **Vulkan, sound chip and pushbuffer, from the MIT fork [recomplicated/xboxrecomp](https://github.com/recomplicated/xboxrecomp)**
 
 - **A Vulkan back end** (`RECOMP_NV2A_BACKEND=vk`, or "Vulkan (experimental)" in
-  the settings window). A 64-bit build has it where CMake finds the Vulkan
-  headers; Direct3D 11 stays the default and is still faster. It needs a Vulkan
+  the settings window). `build.cmd` downloads the headers it is compiled with;
+  Direct3D 11 stays the default and is still faster. It needs a Vulkan
   1.3 driver. The first race in a new folder, or after a change of its shaders,
-  stutters while the driver compiles them; later ones do not.
+  stutters while the driver compiles them; later ones do not. The window lists
+  it only where the graphics driver has Vulkan, and the game is drawn with
+  Direct3D 11 where it cannot start.
+- **The settings window lists what the chosen graphics API acts on.** Edge
+  smoothing (FXAA or SMAA) comes with Vulkan; the texture cache, shader
+  precache, cut-out textures, texture packs, performance overlay and frame-time
+  log with Direct3D 11; anti-aliasing, anisotropic filtering, vsync and the
+  executor pipeline with those two. Hidden rows keep their choices. The frame
+  rate limit now holds with Vulkan and Direct3D 9 too, and "HUD and text
+  edges", which no longer did anything, is gone.
 - **The emulated sound chip** counts the methods waiting in its queue
   (`PIO_FREE`), pauses and synchronises voice lists as the hardware does, and
   resamples over eight points (`RECOMP_APU_RESAMPLE=linear`: two, as before).

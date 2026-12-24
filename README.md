@@ -18,8 +18,8 @@ provide the game; `build.cmd` does the rest.
 | The game's folder | your own dump of the disc | `default.xbe` and the media folders, **retail v1.0** |
 | ~15 GB free disk, 16 GB RAM | | the generated code is large |
 
-Everything else (capstone for Python, SDL3, the gamepad database) is
-downloaded by the script at fixed versions, checked by SHA-256, into `deps\`.
+Everything else (capstone for Python, SDL3, the Vulkan headers, the gamepad
+database) is downloaded by the script at fixed versions, checked by SHA-256, into `deps\`.
 
 ## 2. Build
 
@@ -60,7 +60,11 @@ Run `out\forza_recomp.exe`. A settings window opens first:
   saves folder (`UDATA`, `TDATA`) and your console's key file (without it the
   game rejects saves written by your console; new saves work normally).
 - **Graphics**: resolution (up to 4K), anti-aliasing, vsync, frame rate. The
-  graphics API list holds the ones your build has.
+  graphics API list holds the ones your build has. Direct3D 11 is the default
+  and the fastest. Vulkan (experimental) needs a Vulkan 1.3 driver, and its
+  first race stutters while the driver compiles the shaders. The rows below the
+  list are the ones the chosen API acts on: edge smoothing (FXAA, SMAA) comes
+  with Vulkan, texture packs with Direct3D 11.
 - **Audio**: the sound engine comes first, either the Xbox's own sound chip
   (emulated) or DirectSound on a software mixer. The rows below it are the
   settings of the engine you chose; the other engine's keep their values.
