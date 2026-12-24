@@ -25,6 +25,19 @@ before they were proposed upstream. Kept from the port's earlier README.
   starts with OpenGL. `tests/launcher_settings` covers the order, the
   conditions and the list for each combination.
 
+**Vulkan, sound chip and pushbuffer, from the MIT fork [recomplicated/xboxrecomp](https://github.com/recomplicated/xboxrecomp)**
+
+- **A Vulkan back end** (`RECOMP_NV2A_BACKEND=vk`, or "Vulkan (experimental)" in
+  the settings window). A 64-bit build has it where CMake finds the Vulkan
+  headers; Direct3D 11 stays the default and is still faster. It needs a Vulkan
+  1.3 driver. The first race in a new folder, or after a change of its shaders,
+  stutters while the driver compiles them; later ones do not.
+- **The emulated sound chip** counts the methods waiting in its queue
+  (`PIO_FREE`), pauses and synchronises voice lists as the hardware does, and
+  resamples over eight points (`RECOMP_APU_RESAMPLE=linear`: two, as before).
+- **Immediate vertices carry only the attributes the title wrote**
+  (`RECOMP_PB_IMM_COMPACT=0`: all sixteen).
+
 **Runtime: per-event diagnostics are capped by default**
 
 A sampling profile of one title put 48% of its main thread in `WriteFile` while

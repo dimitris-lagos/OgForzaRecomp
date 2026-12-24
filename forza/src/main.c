@@ -1305,6 +1305,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         nv2a_gl_install_from_env();
     }
 
+    /* RECOMP_NV2A_BACKEND=vk: the Vulkan back end (XBOXRECOMP_NV2A_VK). */
+    {
+        extern int nv2a_vk_install_from_env(void);
+        nv2a_vk_install_from_env();
+    }
+
     /* Step 6: Initialize stack */
     g_esp = XBOX_STACK_TOP;
 
