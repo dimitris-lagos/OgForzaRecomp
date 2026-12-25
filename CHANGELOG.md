@@ -25,6 +25,31 @@ before they were proposed upstream. Kept from the port's earlier README.
   starts with OpenGL. `tests/launcher_settings` covers the order, the
   conditions and the list for each combination.
 
+**Graphics and guest threads (runtime forza-2026.12.25)**
+
+- **Direct3D 11 at 16:9 shows clean reflections.** The faces of the cube map
+  were a quarter unwritten, and car paint and glass showed coloured noise.
+- **Direct3D 9 draws the road and the cars right, and faster.** Long combiner
+  programs run as ps_2_x, where they fell back to one texture before. Textures
+  are read again only when the title wrote them. One race at 2560x1440 went
+  from 27 to 97 frames a second. `RECOMP_NV2A_D3D9_TEXCACHE=frame` is the old
+  behaviour.
+- **OpenGL shows car damage.** It sent only the first of a volume texture's
+  slices, the undamaged paint. `RECOMP_NV2A_GL_VOLUME=0` is the old behaviour.
+- **OpenGL and Direct3D 9 draw at the chosen resolution.** They drew at 640x480
+  and stretched the picture.
+- **A write to memory the graphics back end is watching is no longer lost.** A
+  texture or mesh could stay old until the title wrote it again.
+- **Guest threads** start suspended when the title asks for it, and one that is
+  suspended while it waits for the guest CPU no longer holds up the others. A
+  title that copies its `jmp_buf` returns to the right frame.
+- **The sound chip's DSPs** load their program again each time they leave reset.
+- The shaders changed, so the first race compiles them again and draws some
+  objects late.
+
+Direct3D 11 is as fast as with the runtime before, 324 and 325 frames a second
+on the benchmark replay.
+
 **Vulkan, sound chip and pushbuffer, from the MIT fork [recomplicated/xboxrecomp](https://github.com/recomplicated/xboxrecomp)**
 
 - **A Vulkan back end** (`RECOMP_NV2A_BACKEND=vk`, or "Vulkan (experimental)" in
