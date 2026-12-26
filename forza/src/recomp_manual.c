@@ -18,6 +18,7 @@
  *   - Intercept D3D/audio calls for custom rendering or sound
  */
 
+#include <intrin.h>
 #include <xmmintrin.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -547,14 +548,17 @@ static int fz_short_view_limit;
  *   FZ_WORLD_CULL=<f>     the same test for the other views (the title: none)
  *   FZ_PROJ_SHADOWS=0     no RenderProjectedShadows (the soft shadow under a
  *                         car stays)
+ *   FZ_TRACK_LAYERS=0     track meshes the title draws in several passes take
+ *                         the one-pass shader of their type instead (0x553855,
+ *                         read by CMeshShader_*Lightmap_GetPassShaderId)
  * Measured with eight cars on track: all of them with FZ_LOD_SCALE=0.4, about
  * 40% fewer draws a frame. Not here: LightBuffer off (the road turns white)
  * and a nearer CubemapFarPlane (no gain); Enable_Drivers off (small gain, and
  * the first restart of a replay stayed black far longer). */
-enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_COUNT };
+enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_LAYERS, FZ_D_COUNT };
 static const struct { const char *name; uint32_t va; char kind; } fz_detail[FZ_D_COUNT] = {
     { "FZ_CUBE_FACES", 0, 'n' }, { "FZ_CUBE_CULL", 0x00554908u, 'f' }, { "FZ_WORLD_CULL", 0, 'f' },
-    { "FZ_PROJ_SHADOWS", 0x00534C38u, 'b' } };
+    { "FZ_PROJ_SHADOWS", 0x00534C38u, 'b' }, { "FZ_TRACK_LAYERS", 0x00553855u, 'b' } };
 static float fz_detail_value[FZ_D_COUNT];          /* below 0: the title's own */
 static void fz_detail_set(int k, float v)
 {
@@ -4550,7 +4554,7 @@ void sub_003F523D(void)
 
 /* ---- Hot functions of the title's thread, in C ----------------------------
  * The same results as the lifted code, for less. FZ_NATIVE_HOT=0 runs the
- * lifted code instead; =verify checks the casts against it. */
+ * lifted code instead; =verify checks them against it. */
 static int fz_hot = -1;
 
 static int fz_hot_get(void)
@@ -4833,6 +4837,941 @@ void sub_003BAA40(void)
     }
     g_esp += 16;
 }
+
+/* BEGIN hot-equiv (tests/hot_equiv compiles this part against the lifted code)
+ * Same picture, less work. FZ_NATIVE_HOT=verify runs the lifted code as well,
+ * compares the results and counts them in the run log. */
+enum { FZ_HC_TEXTURE, FZ_HC_BOX, FZ_HC_COLOUR, FZ_HC_LEADER, FZ_HC_TEXT,
+       FZ_HC_TYRE, FZ_HC_LINE, FZ_HC_SPEED, FZ_HC_TOUCH, FZ_HC_CLEAR, FZ_HC_ASLEEP, FZ_HC_COUNT };
+
+static void fz_hot_check(int k, int same)
+{
+    static const char *const name[FZ_HC_COUNT] = { "texture handles", "car boxes", "colours", "leader", "text sizes",
+                                                     "tyre scales", "racing line", "AI speeds", "triangles", "bodies clear of the track", "sleeping objects" };
+    static const uint32_t every[FZ_HC_COUNT] = { 0x3FFFFu, 0x1FFFu, 0x7FFFFu, 0xFFFFu, 0x1FFFFu,
+                                                   0x3FFFFu, 0xFFFFFu, 0xFFFFFu, 0xFFFFFu, 0xFFFFu, 0xFFFFu };
+    static uint32_t n[FZ_HC_COUNT], wrong[FZ_HC_COUNT];
+
+    wrong[k] += !same;
+    if (!(++n[k] & every[k]) || (!same && wrong[k] < 8))
+        fprintf(stderr, "[FZ-HOT] %s %u, wrong %u\n", name[k], n[k], wrong[k]);
+}
+
+/* TextureHandle_GetTexture (0x001D1650, thiscall: the handle; 230 calls a
+ * frame): entry handle - 1 of the table at 0x5D9A44, its texture at +0x10.
+ * The title takes the table's lock to read one word. Only the append below
+ * (TextureHandleTable_Add, 0x001E7630) moves the table, and it publishes the
+ * new one before it has copied the entries, so the read counts its passes: a
+ * pass under way, or one since, sends the read through the lock after all.
+ * A texture still loading goes to the lifted code, which waits for it. */
+static volatile long fz_textab_moves, fz_textab_moving;
+
+extern void sub_001E7630_gen(void);
+void sub_001E7630(void)
+{
+    _InterlockedIncrement(&fz_textab_moving);
+    _InterlockedIncrement(&fz_textab_moves);
+    sub_001E7630_gen();
+    _InterlockedDecrement(&fz_textab_moving);
+}
+
+extern void sub_001D1650_gen(void);
+void sub_001D1650(void)
+{
+    const int mode = FZ_HOT();
+    if (mode) {
+        const long moves = fz_textab_moves;
+        if (!fz_textab_moving) {
+            const uint32_t item = MEM32(MEM32(0x5D9A44) + MEM32(g_ecx) * 4u - 4u);
+            if (!fz_textab_moving && fz_textab_moves == moves && item && MEM32(item + 8) == 1u) {
+                const uint32_t texture = MEM32(item + 0x10);
+                if (mode == 2) {
+                    sub_001D1650_gen();
+                    fz_hot_check(FZ_HC_TEXTURE, g_eax == texture);
+                    return;
+                }
+                g_eax = texture;
+                g_esp += 4;
+                return;
+            }
+        }
+    }
+    sub_001D1650_gen();
+}
+
+/* CarModel_GetBoundingBox (0x001FA140, thiscall: min, max): the box around the
+ * boxes of the model's parts (list +0x970, count +0x978). A part works its own
+ * out once (0x001F8B80, mark +9); until all have, the lifted code runs. */
+extern void sub_001FA140_gen(void);
+void sub_001FA140(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t model = g_ecx, out_min = MEM32(g_esp + 4), out_max = MEM32(g_esp + 8);
+    const uint32_t list = MEM32(model + 0x970);
+    const int32_t n = (int32_t)MEM32(model + 0x978);
+    float lo[3], hi[3];
+    int32_t i;
+    int k;
+
+    if (!mode || !MEM8(MEM32(list) + 9)) {
+        sub_001FA140_gen();
+        return;
+    }
+    memcpy(lo, (void *)XBOX_PTR(MEM32(list) + 0x68), sizeof lo);
+    memcpy(hi, (void *)XBOX_PTR(MEM32(list) + 0x74), sizeof hi);
+    for (i = 1; i < n; i++) {
+        const uint32_t part = MEM32(list + (uint32_t)i * 4u);
+        if (!MEM8(part + 9)) {
+            sub_001FA140_gen();
+            return;
+        }
+        for (k = 0; k < 3; k++) {
+            const float a = MEMF(part + 0x68 + 4 * k), b = MEMF(part + 0x74 + 4 * k);
+            if (b > hi[k])
+                hi[k] = b;
+            if (lo[k] > a)
+                lo[k] = a;
+        }
+    }
+    if (mode == 2) {
+        sub_001FA140_gen();
+        fz_hot_check(FZ_HC_BOX, !memcmp(lo, (void *)XBOX_PTR(out_min), sizeof lo) && !memcmp(hi, (void *)XBOX_PTR(out_max), sizeof hi));
+        return;
+    }
+    memcpy((void *)XBOX_PTR(out_min), lo, sizeof lo);
+    memcpy((void *)XBOX_PTR(out_max), hi, sizeof hi);
+    g_esp += 12;
+}
+
+/* Color_UnpackPremultiplied (0x00207C30, cdecl: float[4], D3DCOLOR; 525 calls a
+ * frame): red, green, blue and alpha, each times alpha. The original's
+ * arithmetic, with its rounding to single precision (RECOMP_FP_PC). */
+extern void sub_00207C30_gen(void);
+void sub_00207C30(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t out = MEM32(g_esp + 4), c = MEM32(g_esp + 8);
+    float v[4];
+
+    if (!mode) {
+        sub_00207C30_gen();
+        return;
+    }
+    {
+        const double unit = MEMF(0x48800C);                         /* 1/255 */
+        const double r = RECOMP_FP_PC((double)(int32_t)(c >> 16 & 0xFFu) * unit);
+        const double g = RECOMP_FP_PC((double)(int32_t)(c >> 8 & 0xFFu) * unit);
+        const float b = (float)RECOMP_FP_PC((double)(int32_t)(c & 0xFFu) * unit);
+        const float a = (float)RECOMP_FP_PC((double)(int32_t)(c >> 24) * unit);
+        v[0] = (float)RECOMP_FP_PC(r * a);
+        v[1] = (float)RECOMP_FP_PC(g * a);
+        v[2] = (float)RECOMP_FP_PC((double)b * a);
+        v[3] = (float)RECOMP_FP_PC((double)a * a);
+    }
+    if (mode == 2) {
+        sub_00207C30_gen();
+        fz_hot_check(FZ_HC_COLOUR, !memcmp(v, (void *)XBOX_PTR(out), sizeof v));
+        return;
+    }
+    memcpy((void *)XBOX_PTR(out), v, sizeof v);
+    g_eax = g_edx = out;
+    memcpy(&g_ecx, &v[3], sizeof g_ecx);
+    g_esp += 4;
+}
+
+/* CGame_GetLeadingLocalPlayer (0x000AF920, thiscall): the driver of the car list at +0x18
+ * with the lowest place (+0xBC) among those of kind 0 and 3 (+0x14). */
+extern void sub_000AF920_gen(void);
+void sub_000AF920(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t list = MEM32(g_ecx + 0x18 + 4), n = MEM32(g_ecx + 0x18 + 0x10);
+    int32_t best = 100000;
+    uint32_t leader = 0, i;
+
+    if (!mode || (int32_t)n < 0) {
+        sub_000AF920_gen();
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        const uint32_t driver = MEM32(list + i * 4u), kind = MEM32(driver + 0x14);
+        if ((kind == 0u || kind == 3u) && (int32_t)MEM32(driver + 0xBC) < best) {
+            best = (int32_t)MEM32(driver + 0xBC);
+            leader = driver;
+        }
+    }
+    if (mode == 2) {
+        sub_000AF920_gen();
+        fz_hot_check(FZ_HC_LEADER, g_eax == leader);
+        return;
+    }
+    g_eax = leader;
+    g_esp += 4;
+}
+
+/* CarRender_UpdateLooseParts (0x0021E790, thiscall: time step), for each car in
+ * each simulation step: CarPart_StepSpring (0x0021D000) for each part of the
+ * model, which returns at once unless the part hangs loose (+4 is 1), so it is
+ * called for those only; then the antennas (0x001F5100). */
+extern void sub_0021D000(void);
+extern void sub_0021E790_gen(void);
+void sub_0021E790(void)
+{
+    const uint32_t model = g_ecx, step = MEM32(g_esp + 4);
+    int32_t i;
+
+    if (!FZ_HOT() || (int32_t)MEM32(model + 0xBF4) > 0) {
+        sub_0021E790_gen();
+        return;
+    }
+    for (i = 0; i < (int32_t)MEM32(model + 0x978); i++) {
+        const uint32_t part = MEM32(MEM32(model + 0x970) + (uint32_t)i * 4u);
+        if (MEM32(part + 4) == 1u) {
+            g_ecx = part;
+            PUSH32(g_esp, step);
+            PUSH32(g_esp, 0x0021E7B4u);
+            sub_0021D000();
+        }
+    }
+    g_esp += 8;
+}
+
+/* CXBFont_MeasureText (0x002788E0, thiscall: text, width, height, first line
+ * only, most characters; 118 calls a frame): the size of a text at the font's
+ * scale (+0x6C). Fonts with a slot in the glyph cache and glyphs found by
+ * search (+0x39, 0x00278860) stay with the lifted code. */
+static uint32_t fz_glyph(uint32_t font, uint16_t ch)
+{
+    const uint32_t glyphs = MEM32(font + 0x40);
+    return ch > MEM16(font + 0x30) ? glyphs : glyphs + MEM16(MEM32(font + 0x34) + ch * 2u) * 24u;
+}
+
+extern void sub_0027FEB0(void);
+extern void sub_002788E0_gen(void);
+void sub_002788E0(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t font = g_ecx, out_w = MEM32(g_esp + 8), out_h = MEM32(g_esp + 12);
+    const uint32_t first_line = MEM32(g_esp + 16);
+    uint32_t text = MEM32(g_esp + 4), left = MEM32(g_esp + 20);
+    float w = 0.0f, h = 0.0f, x = 0.0f, y;
+    uint16_t ch;
+
+    if (!mode || !font || !text || !out_w || !out_h || MEM8(font + 0x39)) {
+        sub_002788E0_gen();
+        return;
+    }
+    PUSH32(g_esp, (uint32_t)MEM8(font + 0x70));
+    PUSH32(g_esp, 0x002788FBu);
+    sub_0027FEB0();                       /* FontCache_GetSlot, cdecl */
+    g_esp += 4;
+    if (g_eax) {
+        g_ecx = font;
+        sub_002788E0_gen();
+        return;
+    }
+    y = MEMF(font + 4) + MEMF(font + 0x14);
+    y = y * MEMF(font + 0x6C);
+    y = y + MEMF(0x486E7C);
+    for (ch = MEM16(text); ch && left; ch = MEM16(text)) {
+        uint32_t glyph;
+        float advance, start;
+        text += 2;
+        left--;
+        if (ch == 10) {
+            float line;
+            if (first_line)
+                break;
+            x = 0.0f;
+            line = MEMF(font + 4) + MEMF(font + 0x14);
+            line = line * MEMF(font + 0x6C);
+            line = line + MEMF(0x486E7C);
+            y = line + y;
+        }
+        glyph = fz_glyph(font, ch);
+        advance = (float)(int32_t)SMEM16(glyph + 0x14);
+        advance = advance + MEMF(font + 0x18);
+        advance = advance * MEMF(font + 0x6C);
+        start = (float)(int32_t)SMEM16(glyph + 0x10);
+        start = start + x;
+        x = advance + start;
+        if (x > w)
+            w = x;
+        if (y > h)
+            h = y;
+    }
+    if (mode == 2) {
+        g_ecx = font;
+        sub_002788E0_gen();
+        fz_hot_check(FZ_HC_TEXT, !g_eax && !memcmp(&w, (void *)XBOX_PTR(out_w), 4) && !memcmp(&h, (void *)XBOX_PTR(out_h), 4));
+        return;
+    }
+    MEMF(out_w) = w;
+    MEMF(out_h) = h;
+    g_eax = 0;
+    g_esp += 24;
+}
+
+/* ---- the simulation: tyres, contacts, and the driving of the AI ----
+ * All of it runs in every step (60 a second, for each car). Every float
+ * operation has a statement of its own: single precision after each, as the
+ * original's SSE code has it, on 32-bit builds too. */
+
+/* recomp_leaf.h is written for the lifted code, which has these. */
+#ifndef XMN_LOAD_SS
+#define XMN_LOAD_SS(addr) _mm_load_ss((const float *)XBOX_PTR(addr))
+#define XMN_STORE_SS(addr, x) _mm_store_ss((float *)XBOX_PTR(addr), (x))
+#define XMN_LOADU(addr) _mm_loadu_ps((const float *)XBOX_PTR(addr))
+#endif
+#ifndef RECOMP_MEMBASE_DECL
+#define RECOMP_MEMBASE_DECL ((void)0)
+#endif
+#ifdef RECOMP_HOST_SSE
+#include "recomp_leaf.h"
+#else
+#define RECOMP_HOST_SSE
+#include "recomp_leaf.h"
+#undef RECOMP_HOST_SSE
+#endif
+
+static __forceinline void fz_return_x87(double v)
+{
+    g_fp_top = (g_fp_top + 7u) & 7u;
+    g_fp_stack[g_fp_top] = v;
+}
+
+/* A float function's end: the value on the x87 stack, or with verify the lifted
+ * code's own beside it. args: the bytes the callee pops. */
+static void fz_return_float(int mode, int what, void (*lifted)(void), double v, uint32_t args)
+{
+    if (mode == 2) {
+        lifted();
+        fz_hot_check(what, !memcmp(&g_fp_stack[g_fp_top], &v, sizeof v));
+        return;
+    }
+    fz_return_x87(v);
+    g_esp += 4 + args;
+}
+
+/* CCarDynamics_GetLateralFrictionScale (0x000DD220), ..GetBrakeFrictionScale
+ * (0x000DD290) and ..GetAccelFrictionScale (0x000DD320), thiscall: the four
+ * tyres' tables must hold the same value, or the title reports it (the lifted
+ * code does). The original tests each pair through the flags of the FPU. */
+static __forceinline int fz_tyres_match(uint32_t car, uint32_t at)
+{
+    const float v = MEMF(MEM32(car + 0x1128) + at);
+    return v == MEMF(MEM32(car + 0x1400) + at) && v == MEMF(MEM32(car + 0x16D8) + at)
+        && v == MEMF(MEM32(car + 0x19B0) + at);
+}
+
+extern void sub_000DD220_gen(void);
+void sub_000DD220(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t car = g_ecx;
+    if (!mode || !fz_tyres_match(car, 0)) {
+        sub_000DD220_gen();
+        return;
+    }
+    fz_return_float(mode, FZ_HC_TYRE, sub_000DD220_gen, MEMF(MEM32(car + 0x1128)), 0);
+}
+
+extern void sub_000DD290_gen(void);
+void sub_000DD290(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t car = g_ecx;
+    double v;
+    if (!mode || !fz_tyres_match(car, 4)) {
+        sub_000DD290_gen();
+        return;
+    }
+    v = MEMF(car + 0xCB4);
+    v = RECOMP_FP_PC(v * MEMF(MEM32(car + 0x1128) + 4));
+    v = RECOMP_FP_PC(v * (MEM32(car + 0xC68) ? MEMF(0x486E7C) : MEMF(0x59535C)));     /* ABS on: 1 */
+    fz_return_float(mode, FZ_HC_TYRE, sub_000DD290_gen, v, 0);
+}
+
+extern void sub_000DD320_gen(void);
+void sub_000DD320(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t car = g_ecx;
+    if (!mode || !fz_tyres_match(car, 8) || MEMF(MEM32(car + 0x1128) + 0xC) != MEMF(MEM32(car + 0x16D8) + 0xC)) {
+        sub_000DD320_gen();
+        return;
+    }
+    fz_return_float(mode, FZ_HC_TYRE, sub_000DD320_gen, MEMF(car + 0xC60), 0);
+}
+
+/* The remainder the original gets from IDIV. Nearly every index here is at most
+ * one round too large, so one subtraction does. FZ_RING: sizes it is right for. */
+#define FZ_RING(n) ((uint32_t)(n) - 1u < 0x3FFFFFFFu)
+static __forceinline uint32_t fz_wrap(uint32_t x, uint32_t n)
+{
+    if (x < n)
+        return x;
+    if (x - n < n)
+        return x - n;
+    return (uint32_t)((int32_t)x % (int32_t)n);
+}
+
+/* CRaceCoordinator_GetBufferIndex (0x00250B60, thiscall: waypoint): its slot in
+ * the ring around the car (+0x98 slots, the first at +0x30, +0xC0 waypoints
+ * behind the car's, +0xBC in use, on a lap of +0x10); outside it, the slot
+ * before the first. 0: a size the short way is not right for. */
+static __forceinline int fz_line_slot(uint32_t race, uint32_t waypoint, uint32_t *slot)
+{
+    const uint32_t lap = MEM32(race + 0x10), ring = MEM32(race + 0x98);
+    const uint32_t first = MEM32(race + 0x30), behind = MEM32(race + 0xC0);
+    uint32_t k;
+    if (!FZ_RING(lap) || !FZ_RING(ring))
+        return 0;
+    k = fz_wrap(lap - MEM32(race + 0x24) + behind + waypoint, lap);
+    if ((int32_t)k < (int32_t)MEM32(race + 0xBC) && (int32_t)k >= 0) {
+        *slot = fz_wrap(first + ring + k, ring);
+        if (*slot != 0xFFFFFFFFu)
+            return 1;
+    }
+    *slot = fz_wrap(first - behind + ring - 1u, ring);
+    return 1;
+}
+
+extern void sub_00250B60_gen(void);
+void sub_00250B60(void)
+{
+    const int mode = FZ_HOT();
+    uint32_t slot;
+    if (!mode || !fz_line_slot(g_ecx, MEM32(g_esp + 4), &slot)) {
+        sub_00250B60_gen();
+        return;
+    }
+    if (mode == 2) {
+        sub_00250B60_gen();
+        fz_hot_check(FZ_HC_LINE, g_eax == slot);
+        return;
+    }
+    g_eax = g_edx = slot;                 /* ecx stays: 0x002515A0 counts on it */
+    g_esp += 8;
+}
+
+/* CRaceCoordinator_GetChi (0x002515A0, thiscall: waypoint): where to drive
+ * there, -1 to 1 across the track; and CRacingLine_GetOffset (0x00243F30), the
+ * same for a waypoint of any lap. */
+extern void sub_002515A0_gen(void);
+void sub_002515A0(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t race = g_ecx;
+    uint32_t slot;
+    if (!mode || !fz_line_slot(race, MEM32(g_esp + 4), &slot)) {
+        sub_002515A0_gen();
+        return;
+    }
+    if (mode != 2) {
+        g_eax = g_edx = slot;
+        g_ecx = MEM32(race + 0x70);
+    }
+    fz_return_float(mode, FZ_HC_LINE, sub_002515A0_gen, MEMF(MEM32(race + 0x70) + slot * 4u), 4);
+}
+
+/* The waypoint on the lap of the line, negative ones counted from its end. */
+static __forceinline uint32_t fz_line_waypoint(uint32_t waypoint, uint32_t lap)
+{
+    const uint32_t w = fz_wrap(waypoint, lap);
+    return (int32_t)w < 0 ? w + lap : w;
+}
+
+extern void sub_00243F30_gen(void);
+void sub_00243F30(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t line = g_ecx, lap = MEM32(line + 4), race = MEM32(line + 8);
+    uint32_t slot;
+    if (!mode || !FZ_RING(lap) || !fz_line_slot(race, fz_line_waypoint(MEM32(g_esp + 4), lap), &slot)) {
+        sub_00243F30_gen();
+        return;
+    }
+    if (mode != 2) {
+        g_eax = g_edx = slot;
+        g_ecx = MEM32(race + 0x70);
+    }
+    fz_return_float(mode, FZ_HC_LINE, sub_00243F30_gen, MEMF(MEM32(race + 0x70) + slot * 4u), 4);
+}
+
+/* A point of the line: the middle of the track at the waypoint (+0x30, +0x44,
+ * +0x58: x, z, y) plus the offset times the way across (+0x6C, +0x80, +0x94). */
+static __forceinline void fz_line_point(uint32_t race, uint32_t waypoint, uint32_t slot, float p[3])
+{
+    const uint32_t track = MEM32(race), at = waypoint * 4u;
+    const float offset = MEMF(MEM32(race + 0x70) + slot * 4u);
+    p[0] = MEMF(MEM32(track + 0x6C) + at) * offset;
+    p[1] = MEMF(MEM32(track + 0x94) + at) * offset;
+    p[2] = MEMF(MEM32(track + 0x80) + at) * offset;
+    p[0] = p[0] + MEMF(MEM32(track + 0x30) + at);
+    p[1] = p[1] + MEMF(MEM32(track + 0x58) + at);
+    p[2] = p[2] + MEMF(MEM32(track + 0x44) + at);
+}
+
+static __forceinline uint32_t fz_float_bits(float v)
+{
+    uint32_t u;
+    memcpy(&u, &v, sizeof u);
+    return u;
+}
+
+/* The end of a function that fills in a vector and returns where. */
+static void fz_return_point(int mode, void (*lifted)(void), uint32_t out, const float p[3], uint32_t args)
+{
+    if (mode == 2) {
+        lifted();
+        fz_hot_check(FZ_HC_LINE, !memcmp(p, (void *)XBOX_PTR(out), 12));
+        return;
+    }
+    memcpy((void *)XBOX_PTR(out), p, 12);
+    g_eax = g_ecx = out;
+    g_edx = fz_float_bits(p[2]);
+    g_esp += 4 + args;
+}
+
+/* CRacingLine_GetPosition (0x00243F70, thiscall: out, waypoint). The AI's
+ * planner asks 20 times for each group of 5 waypoints, of which there are 5. */
+extern void sub_00243F70_gen(void);
+void sub_00243F70(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t line = g_ecx, lap = MEM32(line + 4), race = MEM32(line + 8);
+    uint32_t w, slot;
+    float p[3];
+    if (!mode || !FZ_RING(lap)) {
+        sub_00243F70_gen();
+        return;
+    }
+    w = fz_line_waypoint(MEM32(g_esp + 8), lap);
+    if (!fz_line_slot(race, w, &slot)) {
+        sub_00243F70_gen();
+        return;
+    }
+    fz_line_point(race, w, slot, p);
+    fz_return_point(mode, sub_00243F70_gen, MEM32(g_esp + 4), p, 8);
+}
+
+/* CRacingLine_GetPositionXZ (0x00244030, thiscall: waypoint, out): the same for
+ * a waypoint that is on the lap already. */
+extern void sub_00244030_gen(void);
+void sub_00244030(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t race = MEM32(g_ecx + 8), w = MEM32(g_esp + 4);
+    uint32_t slot;
+    float p[3];
+    if (!mode || !fz_line_slot(race, w, &slot)) {
+        sub_00244030_gen();
+        return;
+    }
+    fz_line_point(race, w, slot, p);
+    fz_return_point(mode, sub_00244030_gen, MEM32(g_esp + 8), p, 8);
+}
+
+/* CRacingLine_GetDirection (0x00243E80, thiscall: out, waypoint, unused): from
+ * a waypoint to the next, of length 1 (0x0026DCE6, D3DXVec3Normalize). For the
+ * one class of line there is (table 0x4C8D60), whose length and positions the
+ * original asks through the table. */
+extern void sub_0026DCE6(void);
+extern void sub_00243E80_gen(void);
+void sub_00243E80(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t line = g_ecx, out = MEM32(g_esp + 4), waypoint = MEM32(g_esp + 8);
+    const uint32_t lap = MEM32(line + 4), race = MEM32(line + 8), esp = g_esp;
+    uint32_t w, next, slot, slot2;
+    float a[3], b[3], d[3];
+    if (!mode || MEM32(line) != 0x4C8D60u || !FZ_RING(lap)) {
+        sub_00243E80_gen();
+        return;
+    }
+    w = fz_line_waypoint(waypoint, lap);
+    next = fz_line_waypoint(waypoint + 1u, lap);
+    if (!fz_line_slot(race, w, &slot) || !fz_line_slot(race, next, &slot2)) {
+        sub_00243E80_gen();
+        return;
+    }
+    fz_line_point(race, w, slot, a);
+    fz_line_point(race, next, slot2, b);
+    d[0] = b[0] - a[0];
+    d[1] = b[1] - a[1];
+    d[2] = b[2] - a[2];
+    g_esp = esp - 0x3Cu;                  /* as deep as the original's frame */
+    memcpy((void *)XBOX_PTR(g_esp + 0x18), d, sizeof d);
+    PUSH32(g_esp, esp - 0x3Cu + 0x18u);
+    PUSH32(g_esp, esp - 0x3Cu + 0x24u);
+    PUSH32(g_esp, 0x00243F0Cu);
+    sub_0026DCE6();
+    memcpy(d, (void *)XBOX_PTR(esp - 0x3Cu + 0x24u), sizeof d);
+    g_esp = esp;
+    if (mode == 2)
+        g_ecx = line;
+    fz_return_point(mode, sub_00243E80_gen, out, d, 12);
+}
+
+/* CSpeedComputer_GetOptimalSpeed (0x002587B0, thiscall: waypoint, top speed,
+ * sideways acceleration): the speed of a bend, kept for the last +0x18
+ * waypoints (+0x4C which, +0x24 the speed). Nearly every call finds it there.
+ * A speed of 0 is reported by the title, so the lifted code returns it. */
+static __forceinline int fz_speed_slot(uint32_t computer, uint32_t waypoint, uint32_t *slot)
+{
+    const uint32_t ring = MEM32(computer + 0x18);
+    if (!FZ_RING(ring))
+        return 0;
+    *slot = !(ring & (ring - 1u)) && (int32_t)waypoint >= 0 ? waypoint & (ring - 1u) : fz_wrap(waypoint, ring);
+    return 1;
+}
+
+static __forceinline int fz_speed_kept(uint32_t computer, uint32_t waypoint, uint32_t slot, float *speed)
+{
+    if (MEM32(MEM32(computer + 0x4C) + slot * 4u) != waypoint)
+        return 0;
+    *speed = MEMF(MEM32(computer + 0x24) + slot * 4u);
+    return *speed != 0.0f;
+}
+
+extern void sub_002587B0_gen(void);
+void sub_002587B0(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t computer = g_ecx;
+    uint32_t slot;
+    float speed;
+    if (!mode || !fz_speed_slot(computer, MEM32(g_esp + 4), &slot)
+        || !fz_speed_kept(computer, MEM32(g_esp + 4), slot, &speed)) {
+        sub_002587B0_gen();
+        return;
+    }
+    if (mode != 2) {
+        g_ecx = MEM32(computer + 0x24);
+        g_edx = slot;
+    }
+    fz_return_float(mode, FZ_HC_SPEED, sub_002587B0_gen, speed, 12);
+}
+
+static __forceinline float fz_speed_at(uint32_t computer, uint32_t waypoint, uint32_t slot, uint32_t top, uint32_t side)
+{
+    float speed;
+    if (fz_speed_kept(computer, waypoint, slot, &speed))
+        return speed;
+    PUSH32(g_esp, side);
+    PUSH32(g_esp, top);
+    PUSH32(g_esp, waypoint);
+    PUSH32(g_esp, 0x00258B2Eu);
+    g_ecx = computer;
+    sub_002587B0_gen();
+    speed = (float)g_fp_stack[g_fp_top];
+    g_fp_top = (g_fp_top + 1u) & 7u;
+    return speed;
+}
+
+/* CSpeedComputer_GetBrakeAdjustedOptimalSpeed (0x00258A60, thiscall: unused,
+ * waypoint, top speed, sideways and braking acceleration): the speed from which
+ * the car still brakes for the next 160 m: 40 points, from the far end back.
+ * Kept too (+0x88 which waypoint, +0x74 the speed, +0x60 for which braking).
+ * 0: something the title reports; the lifted code goes through it again. */
+static int fz_brake_speed(uint32_t computer, uint32_t *kept, float *speed)
+{
+    const uint32_t waypoint = MEM32(g_esp + 8), top = MEM32(g_esp + 12), side = MEM32(g_esp + 16);
+    const float top_speed = MEMF(g_esp + 12), braking = MEMF(g_esp + 20);
+    const uint32_t points = MEM32(computer + 0x10);
+    const float full = MEMF(0x48C754), low = MEMF(0x489588), four = MEMF(0x486F48);
+    float here, v = MEMF(0x486E5C), per_top;
+    uint32_t slot, at, s, i;
+
+    if (!(top_speed > MEMF(0x486E7C)) || !FZ_RING(points) || !fz_speed_slot(computer, waypoint, &slot))
+        return 0;
+    *kept = slot;
+    if (MEMF(MEM32(computer + 0x60) + slot * 4u) == braking && MEM32(MEM32(computer + 0x88) + slot * 4u) == waypoint) {
+        *speed = MEMF(MEM32(computer + 0x74) + slot * 4u);
+        g_eax = MEM32(computer + 0x74);
+        g_ecx = MEM32(computer + 0x88);
+        g_edx = slot;
+        return 1;
+    }
+    here = fz_speed_at(computer, waypoint, slot, top, side);
+    at = fz_wrap(points + waypoint + 0x50u, points);
+    per_top = MEMF(0x486E7C) / top_speed;
+    for (i = 0; i < 40; i++) {
+        float bend, slow, time;
+        fz_speed_slot(computer, at, &s);
+        bend = fz_speed_at(computer, at, s, top, side);
+        if (v > bend)
+            v = bend;
+        if (!(v > MEMF(0x486E50)))
+            return 0;
+        slow = per_top * bend;
+        slow = slow * full;
+        slow = slow + low;
+        slow = slow * braking;
+        time = four / v;
+        slow = slow + MEMF(MEM32(computer + 0x38) + s * 4u);          /* the slope */
+        slow = slow * time;
+        v = v - slow;
+        at = fz_wrap(points + at - 2u, points);
+    }
+    if (here > v)
+        here = v;
+    MEM32(MEM32(computer + 0x88) + slot * 4u) = at;
+    MEMF(MEM32(computer + 0x74) + slot * 4u) = here;
+    MEMF(MEM32(computer + 0x60) + slot * 4u) = braking;
+    g_eax = slot;
+    g_ecx = MEM32(computer + 0x60);
+    g_edx = MEM32(computer + 0x74);
+    *speed = here;
+    return 1;
+}
+
+extern void sub_00258A60_gen(void);
+void sub_00258A60(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t computer = g_ecx;
+    uint32_t slot;
+    float speed;
+
+    if (mode == 2 && MEM32(computer + 0x18) <= 256u) {
+        /* both fill the same tables: each starts from the same ones */
+        static const uint32_t table[6] = { 0x24, 0x38, 0x4C, 0x60, 0x74, 0x88 };
+        static uint32_t before[6][256], after[6][256];
+        const uint32_t size = MEM32(computer + 0x18) * 4u;
+        int k, same = 1, done;
+        for (k = 0; k < 6; k++)
+            memcpy(before[k], (void *)XBOX_PTR(MEM32(computer + table[k])), size);
+        done = fz_brake_speed(computer, &slot, &speed);
+        for (k = 0; k < 6; k++) {
+            memcpy(after[k], (void *)XBOX_PTR(MEM32(computer + table[k])), size);
+            memcpy((void *)XBOX_PTR(MEM32(computer + table[k])), before[k], size);
+        }
+        g_ecx = computer;
+        sub_00258A60_gen();
+        for (k = 0; k < 6; k++)
+            same &= !memcmp(after[k], (void *)XBOX_PTR(MEM32(computer + table[k])), size);
+        if (done)
+            fz_hot_check(FZ_HC_SPEED, same && g_fp_stack[g_fp_top] == speed);
+        return;
+    }
+    if (mode != 1 || !fz_brake_speed(computer, &slot, &speed)) {
+        g_ecx = computer;
+        sub_00258A60_gen();
+        return;
+    }
+    fz_return_x87(speed);
+    g_esp += 24;
+}
+
+/* Tri_TouchesSphere (0x000F20C0, cdecl: polygon, point, radius): is the point,
+ * brought onto the polygon's plane (normal +0x10), nearer than the radius to
+ * the triangle (corners +4, +8, +0xC)? The distance is Tri_PointDistSq
+ * (0x000F1BD0) as recomp_leaf.h has it. */
+static __forceinline int fz_triangle_touches(uint32_t poly, const float p[3], double radius, uint32_t scratch)
+{
+    const uint32_t v0 = MEM32(poly + 4);
+    const float nx = MEMF(poly + 0x10), ny = MEMF(poly + 0x14), nz = MEMF(poly + 0x18);
+    float dx = p[0] - MEMF(v0), dy = p[1] - MEMF(v0 + 4), dz = p[2] - MEMF(v0 + 8), away, k;
+    uint32_t edx;
+    dz = nz * dz;
+    dy = ny * dy;
+    dx = dx * nx;
+    away = dz + dy;
+    away = away + dx;
+    k = nx * away;
+    MEMF(scratch) = p[0] - k;
+    k = ny * away;
+    MEMF(scratch + 4) = p[1] - k;
+    k = nz * away;
+    MEMF(scratch + 8) = p[2] - k;
+    return RECOMP_FP_PC(radius * radius)
+         > recomp_leaf_000F1BD0(&edx, 0, scratch, v0, MEM32(poly + 8), MEM32(poly + 0xC));
+}
+
+extern void sub_000F20C0_gen(void);
+void sub_000F20C0(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t point = MEM32(g_esp + 8);
+    float p[3];
+    int touches;
+    if (!mode) {
+        sub_000F20C0_gen();
+        return;
+    }
+    memcpy(p, (void *)XBOX_PTR(point), sizeof p);
+    touches = fz_triangle_touches(MEM32(g_esp + 4), p, MEMF(g_esp + 12), g_esp - 0x24u);
+    if (mode == 2) {
+        sub_000F20C0_gen();
+        fz_hot_check(FZ_HC_TOUCH, g_eax == (uint32_t)touches);
+        return;
+    }
+    g_eax = (uint32_t)touches;
+    g_edx = g_esp - 0x48u;
+    g_esp += 4;
+}
+
+/* Frame_TransformPoint (0x000F9CF0): the point turned by the frame's rotation
+ * (+0xC) and moved by its place, the sums in the original's order. */
+static __forceinline void fz_frame_point(uint32_t frame, uint32_t v, float p[3])
+{
+    const uint32_t m = frame + 0xC;
+    const float x = MEMF(v), y = MEMF(v + 4), z = MEMF(v + 8);
+    float a, b;
+    a = MEMF(m + 0x18) * z;
+    b = MEMF(m + 0xC) * y;
+    a = a + b;
+    b = MEMF(m) * x;
+    a = a + b;
+    p[0] = a + MEMF(frame);
+    a = MEMF(m + 0x1C) * z;
+    b = MEMF(m + 4) * x;
+    a = a + b;
+    b = MEMF(m + 0x10) * y;
+    a = a + b;
+    p[1] = a + MEMF(frame + 4);
+    a = MEMF(m + 0x20) * z;
+    b = MEMF(m + 8) * x;
+    a = a + b;
+    b = MEMF(m + 0x14) * y;
+    a = a + b;
+    p[2] = a + MEMF(frame + 8);
+}
+
+/* How far a point lies above the polygon's plane. */
+static __forceinline float fz_above_plane(uint32_t poly, const float p[3])
+{
+    const uint32_t v0 = MEM32(poly + 4);
+    float dx = p[0] - MEMF(v0), dy = p[1] - MEMF(v0 + 4), dz = p[2] - MEMF(v0 + 8), away;
+    dy = MEMF(poly + 0x14) * dy;
+    dz = MEMF(poly + 0x18) * dz;
+    away = dy + dz;
+    dx = MEMF(poly + 0x10) * dx;
+    return away + dx;
+}
+
+/* Body_CollideWithPolys (0x000FEAD0, thiscall: polygons, count, time step): the
+ * spheres of a body (+0x10C, a radius before each at +0x108, +0x104 of them)
+ * against the track. Most calls find nothing, and that is all this one looks
+ * for, in the order of the original's own tests: the plane against the body's
+ * box, the depth of each sphere, the triangle. The original first works out
+ * place and speed of every sphere; here the places wait for the first polygon
+ * that passes, and the speeds are not needed. The first sphere that touches
+ * hands the call to the lifted code, which starts anew: nothing is written.
+ * 1: nothing touches. */
+static int fz_body_is_clear(uint32_t body, uint32_t polys, uint32_t count)
+{
+    enum { MOST = 24 };                   /* the original's room for spheres */
+    const uint32_t spheres = MEM32(body + 0x104), frame = body + 4;
+    const float deepest = MEMF(0x49CBDC);
+    float centre[3], at[MOST][3];
+    const float hx = MEMF(body + 0x294), hy = MEMF(body + 0x298), hz = MEMF(body + 0x29C);
+    uint32_t i, k, placed = 0;
+
+    if (spheres > MOST)
+        return 0;
+    fz_frame_point(frame, body + 0x288, centre);
+    for (i = 0; i < count; i++) {
+        const uint32_t poly = MEM32(polys + i * 4u);
+        const double nx = MEMF(poly + 0x10), ny = MEMF(poly + 0x14), nz = MEMF(poly + 0x18);
+        const float away = fz_above_plane(poly, centre);
+        double a, b, sum;
+        float reach, t;
+        a = RECOMP_FP_PC(ny * MEMF(body + 0x2C));
+        b = RECOMP_FP_PC(nz * MEMF(body + 0x30));
+        a = RECOMP_FP_PC(a + b);
+        b = RECOMP_FP_PC(MEMF(body + 0x28) * nx);
+        a = RECOMP_FP_PC(a + b);
+        a = RECOMP_FP_PC(a * hz);
+        sum = fabs(a);
+        a = RECOMP_FP_PC(nz * MEMF(body + 0x24));
+        b = RECOMP_FP_PC(ny * MEMF(body + 0x20));
+        a = RECOMP_FP_PC(a + b);
+        b = RECOMP_FP_PC(MEMF(body + 0x1C) * nx);
+        a = RECOMP_FP_PC(a + b);
+        a = RECOMP_FP_PC(a * hy);
+        sum = RECOMP_FP_PC(sum + fabs(a));
+        a = RECOMP_FP_PC(ny * MEMF(body + 0x14));
+        b = RECOMP_FP_PC(nz * MEMF(body + 0x18));
+        a = RECOMP_FP_PC(a + b);
+        b = RECOMP_FP_PC(nx * MEMF(body + 0x10));
+        a = RECOMP_FP_PC(a + b);
+        a = RECOMP_FP_PC(a * hx);
+        reach = (float)RECOMP_FP_PC(sum + fabs(a));
+        t = away - reach;
+        if (t > 0.0f)
+            continue;
+        t = reach + away;
+        if (deepest > t)
+            continue;
+        for (k = 0; k < spheres; k++) {
+            const uint32_t sphere = body + 0x108 + k * 0x10u;
+            float depth;
+            if (k == placed) {
+                fz_frame_point(frame, sphere + 4, at[k]);
+                placed++;
+            }
+            depth = fz_above_plane(poly, at[k]);
+            depth = depth - MEMF(sphere);
+            if (0.0f > depth && depth > deepest
+                && fz_triangle_touches(poly, at[k], MEMF(sphere), g_esp - 0x24u))
+                return 0;
+        }
+    }
+    return 1;
+}
+
+extern void sub_000FEAD0_gen(void);
+void sub_000FEAD0(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t body = g_ecx, asleep = MEM32(MEM32(body) + 4);
+    if (!mode || (asleep != 0xA2D20u && (asleep != 0xF3740u || MEM32(body + 0x2D0)))
+        || !fz_body_is_clear(body, MEM32(g_esp + 4), MEM32(g_esp + 8))) {
+        g_ecx = body;
+        sub_000FEAD0_gen();
+        return;
+    }
+    if (mode == 2) {
+        sub_000FEAD0_gen();
+        fz_hot_check(FZ_HC_CLEAR, !(g_eax & 0xFFu));
+        return;
+    }
+    MEMF(body + 0x2B8) = 0.0f;
+    MEMF(body + 0x2BC) = 0.0f;
+    MEMF(body + 0x2C0) = 0.0f;
+    g_eax &= 0xFFFFFF00u;
+    g_esp += 16;
+}
+
+/* CCollObj_Integrate (0x000F4300, thiscall: time step) for a loose object that
+ * sleeps (+0x2D0; the cones of the track, about 78 a step): with no timer
+ * running (+0x304, +0x308) and nothing to give up (+0x38C) the original looks
+ * at these words in five functions and changes nothing. */
+extern void sub_000F4300_gen(void);
+void sub_000F4300(void)
+{
+    const int mode = FZ_HOT();
+    const uint32_t object = g_ecx;
+    uint8_t before[0x390];
+    if (!mode || !MEM32(object + 0x2D0) || MEM32(object + 0x304) || MEM32(object + 0x308)
+        || MEM32(object + 0x38C) || MEM32(MEM32(object) + 4) != 0xF3740u) {
+        sub_000F4300_gen();
+        return;
+    }
+    if (mode == 2) {
+        memcpy(before, (void *)XBOX_PTR(object), sizeof before);
+        sub_000F4300_gen();
+        fz_hot_check(FZ_HC_ASLEEP, !memcmp(before, (void *)XBOX_PTR(object), sizeof before));
+        return;
+    }
+    g_eax = MEM32(object + 0x2D0);
+    g_esp += 8;
+}
+
+/* END hot-equiv */
 
 /* ── "Quit Game" in the title's menus (quit_menu.c) ─────────── */
 
