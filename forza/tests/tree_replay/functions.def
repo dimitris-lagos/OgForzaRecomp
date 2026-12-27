@@ -1,0 +1,41 @@
+/* The functions the test compares, one line each:
+ *
+ *   FN(guest address, native function, "what the caller gets back")
+ *
+ * The native function is a void(void) that works on the guest registers and
+ * stack, as sub_X does: what the wrapper in recomp_manual.c calls. hot_X is
+ * sub_X of the marked part of recomp_manual.c.
+ *
+ * What comes back: eax, ax, al, edx, ecx, xmm0 (its low float), fp (a value on
+ * the x87 stack), void. More than one may stand there. esp, ebx, esi, edi, ebp,
+ * the x87 stack, the control words and memory are always compared. A register
+ * not named is dead by the calling convention: a difference in it is listed, and
+ * in the modes tree and root it is overwritten, so a caller that does read it shows.
+ *   args=N    the caller's stack holds N arguments the callee may overwrite (cdecl)
+ *   elsewhere no part of the simulation step: tested only where --only names it */
+
+/* tyres */
+FN(0x000DD220, hot_000DD220, "fp")
+FN(0x000DD290, hot_000DD290, "fp")
+FN(0x000DD320, hot_000DD320, "fp")
+/* racing line and the AI's speeds */
+FN(0x00250B60, hot_00250B60, "eax ecx")
+FN(0x002515A0, hot_002515A0, "fp")
+FN(0x00243F30, hot_00243F30, "fp")
+FN(0x00243F70, hot_00243F70, "eax")
+FN(0x00244030, hot_00244030, "eax")
+FN(0x00243E80, hot_00243E80, "eax")
+FN(0x002587B0, hot_002587B0, "fp")
+FN(0x00258A60, hot_00258A60, "fp")
+/* contacts */
+FN(0x000F20C0, hot_000F20C0, "eax args=3")
+FN(0x000FEAD0, hot_000FEAD0, "al")
+FN(0x000F4300, hot_000F4300, "void")
+/* drawing and the interface */
+FN(0x000AF920, hot_000AF920, "eax elsewhere")
+FN(0x001D1650, hot_001D1650, "eax elsewhere")
+FN(0x001E7630, hot_001E7630, "eax elsewhere")
+FN(0x001FA140, hot_001FA140, "void elsewhere")
+FN(0x00207C30, hot_00207C30, "eax args=2 elsewhere")
+FN(0x0021E790, hot_0021E790, "void elsewhere")
+FN(0x002788E0, hot_002788E0, "eax elsewhere")

@@ -66,6 +66,7 @@ set(GAME_SOURCES
     src/main.c
     src/recomp_manual.c
     src/dsound_hle.c        # FZ_DSOUND: DirectSound in software
+    src/replay_capture.c    # captures for tests/tree_replay (FZ_REPLAY_CAPTURE)
     src/quit_menu.c         # "Quit Game" in the title's menus (FZ_QUIT_MENU)
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c

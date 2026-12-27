@@ -1,0 +1,10 @@
+/* Functions of the title that cannot run outside the game and that nothing in
+ * the simulation waits for (a sound to start, a line for the log): they return
+ * at once, on both sides, and are not compared themselves. Their calls are: the
+ * same ones in the same order with the same arguments.
+ *
+ *   STUB(guest address, bytes of arguments the callee pops, eax)
+ *
+ * Without a line here such a function ends the sample where it reaches the
+ * kernel or a device, and the sample counts as not testable. The report names
+ * the place. Every line needs its reason. */

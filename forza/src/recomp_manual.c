@@ -56,6 +56,7 @@ extern volatile uint64_t g_icall_count;
 #include "recomp_manual_memory.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 #include "quit_menu.h"
+#include "replay_capture.h"   /* FZ_REPLAY_CAPTURE */
 
 extern void xbox_async_io_dump_recent(const char *why);   /* kernel.h */
 
@@ -202,6 +203,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
      */
     if (xbox_va >= 0xFFFE0000u)   /* FZ_DSOUND: a stream's XMediaObject methods */
         return dsound_hle_lookup(xbox_va);
+    FZ_REPLAY_CAPTURE_HOOK();
 
     (void)xbox_va;
     return (recomp_func_t)0;
@@ -5375,7 +5377,7 @@ void sub_00244030(void)
 
 /* CRacingLine_GetDirection (0x00243E80, thiscall: out, waypoint, unused): from
  * a waypoint to the next, of length 1 (0x0026DCE6, D3DXVec3Normalize). For the
- * one class of line there is (table 0x4C8D60), whose length and positions the
+ * one class of line there is (table 0x4C8D58), whose length and positions the
  * original asks through the table. */
 extern void sub_0026DCE6(void);
 extern void sub_00243E80_gen(void);
@@ -5386,7 +5388,7 @@ void sub_00243E80(void)
     const uint32_t lap = MEM32(line + 4), race = MEM32(line + 8), esp = g_esp;
     uint32_t w, next, slot, slot2;
     float a[3], b[3], d[3];
-    if (!mode || MEM32(line) != 0x4C8D60u || !FZ_RING(lap)) {
+    if (!mode || MEM32(line) != 0x4C8D58u || !FZ_RING(lap)) {
         sub_00243E80_gen();
         return;
     }
