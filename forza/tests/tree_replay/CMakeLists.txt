@@ -39,16 +39,22 @@ set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 # The lifted functions. /hotpatch: every one begins with an instruction the test
 # can turn into a jump, and callers assume nothing about it. /Ob1: none is inlined.
 file(GLOB LIFTED CONFIGURE_DEPENDS "${REPLAY_GEN}/recomp_*.c")
-add_library(lifted STATIC ${LIFTED})
-target_include_directories(lifted PRIVATE ${REPLAY_GEN})
-target_compile_options(lifted PRIVATE /w /MP4 /GS- $<$<CONFIG:Release>:/O2 /Ob1> /hotpatch)
-# Three long vector routines crash VS2019's optimiser (C1001): their file goes without.
-foreach(_file ${LIFTED})
-    file(STRINGS ${_file} _long REGEX "^void sub_(002E5930|002E64A0|002E7BC0)\\(void\\)$" LIMIT_COUNT 1)
-    if(_long)
-        set_source_files_properties(${_file} PROPERTIES COMPILE_OPTIONS "/Od")
-    endif()
-endforeach()
+set(REPLAY_LIFTED_LIB "" CACHE FILEPATH "lifted.lib of another build of the same REPLAY_GEN: spares compiling the tree again")
+if(REPLAY_LIFTED_LIB)
+    add_library(lifted STATIC IMPORTED)
+    set_target_properties(lifted PROPERTIES IMPORTED_LOCATION "${REPLAY_LIFTED_LIB}")
+else()
+    add_library(lifted STATIC ${LIFTED})
+    target_include_directories(lifted PRIVATE ${REPLAY_GEN})
+    target_compile_options(lifted PRIVATE /w /MP4 /GS- $<$<CONFIG:Release>:/O2 /Ob1> /hotpatch)
+    # Three long vector routines crash VS2019's optimiser (C1001): their file goes without.
+    foreach(_file ${LIFTED})
+        file(STRINGS ${_file} _long REGEX "^void sub_(002E5930|002E64A0|002E7BC0)\\(void\\)$" LIMIT_COUNT 1)
+        if(_long)
+            set_source_files_properties(${_file} PROPERTIES COMPILE_OPTIONS "/Od")
+        endif()
+    endforeach()
+endif()
 
 # The native functions: src/native/*.c and the marked part of recomp_manual.c.
 file(GLOB NATIVE CONFIGURE_DEPENDS "${SRC}/native/*.c")
@@ -68,8 +74,9 @@ target_include_directories(tree_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRC
 target_link_libraries(tree_replay PRIVATE lifted glue)
 target_link_options(tree_replay PRIVATE /LARGEADDRESSAWARE /DYNAMICBASE:NO /INCREMENTAL:NO
     /FUNCTIONPADMIN:5 /OPT:NOICF /STACK:33554432 /MAP)
+file(GLOB BATCHES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/native_*.def")
 set_property(SOURCE tree_replay.c APPEND PROPERTY OBJECT_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/functions.def;${CMAKE_CURRENT_SOURCE_DIR}/stubs.def")
+    "${CMAKE_CURRENT_SOURCE_DIR}/functions.def;${CMAKE_CURRENT_SOURCE_DIR}/stubs.def;${BATCHES}")
 
 enable_testing()
 if(REPLAY_XBE)
@@ -78,8 +85,6 @@ if(REPLAY_XBE)
         ${CMAKE_CURRENT_SOURCE_DIR}/make_synthetic.py --xbe ${REPLAY_XBE} --ram-mb ${REPLAY_RAM_MB} --out ${SYN})
     set_tests_properties(make_synthetic PROPERTIES FIXTURES_SETUP synthetic)
     # The functions make_synthetic.py has data for; rand (0x2F9026) against itself.
-    # Not 0x243E80: its native form asks for a line with the method table 0x4C8D60,
-    # the title's have 0x4C8D58, so only its lifted path ever runs.
     set(_only --only 0xAF920,0xDD220,0xDD290,0xDD320,0x1D1650,0x1FA140,0x207C30,0x243F30,0x243E80,0x243F70,0x244030,0x250B60,0x2515A0,0xF20C0
         --identity 0x2F9026)
     foreach(_mode own tree root faults)
