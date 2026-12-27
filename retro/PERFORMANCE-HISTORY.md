@@ -255,7 +255,7 @@ the lifted code). Same replay and window as above, two runs each:
 
 The first step gives about 30% over the builds with 11.6-11.8 fps, the second
 about 3.5% more. CPU per frame after it: game thread 20.5 ms, graphics thread
-28 ms (about 15 ms of it in the driver's glDrawElements), mixer 5.7 ms. The
+28 ms, mixer 5.7 ms. The
 graphics thread is now the larger part. No underrun in the race, no dirty-disc
 error. One more run does not count: the replay stood still after its restart,
 which also happened once with the build before the native code.
