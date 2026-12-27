@@ -5811,16 +5811,58 @@ void sub_00197420(void) { if (!quit_menu_popup_input()) sub_00197420_gen(); }
 /* BEGIN agent-managed:native-entries */
 /* Written by scripts/xp/build/native_entries.py from src/native. */
 #if !defined(_M_IX86)     /* the native files are x87 and SSE1 code for 32-bit builds */
+#define nat_00027FB0 sub_00027FB0_gen
+#define nat_00032190 sub_00032190_gen
+#define nat_000322A0 sub_000322A0_gen
+#define nat_0004CA70 sub_0004CA70_gen
 #define nat_00057E90 sub_00057E90_gen
+#define nat_00075530 sub_00075530_gen
+#define nat_000769C0 sub_000769C0_gen
+#define nat_00076A00 sub_00076A00_gen
+#define nat_00077060 sub_00077060_gen
 #define nat_000804B0 sub_000804B0_gen
 #define nat_000804E0 sub_000804E0_gen
 #define nat_000F6A70 sub_000F6A70_gen
 #define nat_000F6C60 sub_000F6C60_gen
 #define nat_000F9DB0 sub_000F9DB0_gen
+#define nat_0022DC70 sub_0022DC70_gen
+#define nat_0022E7B0 sub_0022E7B0_gen
+#define nat_0022EC50 sub_0022EC50_gen
+#define nat_0022ECD0 sub_0022ECD0_gen
+#define nat_0022F880 sub_0022F880_gen
+#define nat_00230F90 sub_00230F90_gen
+#define nat_00231DB0 sub_00231DB0_gen
+#define nat_0023A2F0 sub_0023A2F0_gen
+#define nat_0023A3C0 sub_0023A3C0_gen
+#define nat_0023A930 sub_0023A930_gen
 #endif
+extern void sub_00027FB0_gen(void);
+extern void nat_00027FB0(void);
+void sub_00027FB0(void) { nat_00027FB0(); }
+extern void sub_00032190_gen(void);
+extern void nat_00032190(void);
+void sub_00032190(void) { nat_00032190(); }
+extern void sub_000322A0_gen(void);
+extern void nat_000322A0(void);
+void sub_000322A0(void) { nat_000322A0(); }
+extern void sub_0004CA70_gen(void);
+extern void nat_0004CA70(void);
+void sub_0004CA70(void) { nat_0004CA70(); }
 extern void sub_00057E90_gen(void);
 extern void nat_00057E90(void);
 void sub_00057E90(void) { nat_00057E90(); }
+extern void sub_00075530_gen(void);
+extern void nat_00075530(void);
+void sub_00075530(void) { nat_00075530(); }
+extern void sub_000769C0_gen(void);
+extern void nat_000769C0(void);
+void sub_000769C0(void) { nat_000769C0(); }
+extern void sub_00076A00_gen(void);
+extern void nat_00076A00(void);
+void sub_00076A00(void) { nat_00076A00(); }
+extern void sub_00077060_gen(void);
+extern void nat_00077060(void);
+void sub_00077060(void) { nat_00077060(); }
 extern void sub_000804B0_gen(void);
 extern void nat_000804B0(void);
 void sub_000804B0(void) { nat_000804B0(); }
@@ -5836,4 +5878,34 @@ void sub_000F6C60(void) { nat_000F6C60(); }
 extern void sub_000F9DB0_gen(void);
 extern void nat_000F9DB0(void);
 void sub_000F9DB0(void) { nat_000F9DB0(); }
+extern void sub_0022DC70_gen(void);
+extern void nat_0022DC70(void);
+void sub_0022DC70(void) { nat_0022DC70(); }
+extern void sub_0022E7B0_gen(void);
+extern void nat_0022E7B0(void);
+void sub_0022E7B0(void) { nat_0022E7B0(); }
+extern void sub_0022EC50_gen(void);
+extern void nat_0022EC50(void);
+void sub_0022EC50(void) { nat_0022EC50(); }
+extern void sub_0022ECD0_gen(void);
+extern void nat_0022ECD0(void);
+void sub_0022ECD0(void) { nat_0022ECD0(); }
+extern void sub_0022F880_gen(void);
+extern void nat_0022F880(void);
+void sub_0022F880(void) { nat_0022F880(); }
+extern void sub_00230F90_gen(void);
+extern void nat_00230F90(void);
+void sub_00230F90(void) { nat_00230F90(); }
+extern void sub_00231DB0_gen(void);
+extern void nat_00231DB0(void);
+void sub_00231DB0(void) { nat_00231DB0(); }
+extern void sub_0023A2F0_gen(void);
+extern void nat_0023A2F0(void);
+void sub_0023A2F0(void) { nat_0023A2F0(); }
+extern void sub_0023A3C0_gen(void);
+extern void nat_0023A3C0(void);
+void sub_0023A3C0(void) { nat_0023A3C0(); }
+extern void sub_0023A930_gen(void);
+extern void nat_0023A930(void);
+void sub_0023A930(void) { nat_0023A930(); }
 /* END agent-managed:native-entries */
