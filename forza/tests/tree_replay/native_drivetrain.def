@@ -1,1 +1,10 @@
 /* src/native/drivetrain.c: see functions.def for the form of a line */
+FN(0x000E6FD0, nat_000E6FD0, "void")
+FN(0x000E75C0, nat_000E75C0, "void")
+FN(0x000E8450, nat_000E8450, "void")
+FN(0x000DB600, nat_000DB600, "fp")
+FN(0x000DE920, nat_000DE920, "fp")
+FN(0x000DB6E0, nat_000DB6E0, "fp")
+FN(0x000DCA20, nat_000DCA20, "void")
+FN(0x000E4EF0, nat_000E4EF0, "fp")
+FN(0x000E44C0, nat_000E44C0, "void")

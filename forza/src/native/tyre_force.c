@@ -46,6 +46,7 @@
 
 #include "native_math.h"
 #include "tyre_force.h"
+#include "drivetrain.h"
 
 /* a float field, an integer field and a byte of a structure by its offset */
 #define AT(p, off)   ((p) + (off) / 4)
@@ -1264,21 +1265,28 @@ extern void sub_000E75C0(void);
 extern void sub_000E8C90_gen(void);
 extern void sub_000E9080_gen(void);
 
+/* native where that is proven, else the guest's call */
 static void tyre_force_call_UpdateSteering(uint32_t car, uint32_t out, uint32_t dt)
 {
     const uint32_t args[2] = { out, dt };
+    if (FZ_HOT() == 1 && CCarDynamics_TryUpdateSteering(car, out, (const float *)&args[1]))
+        return;
     tf_guest_call(sub_000E44C0, car, args, 2);
 }
 
 static void tyre_force_call_SolveDrivetrain2WD(uint32_t car, uint32_t out, uint32_t dt)
 {
     const uint32_t args[2] = { out, dt };
+    if (FZ_HOT() == 1 && CCarDynamics_TrySolveDrivetrain(car, out, 0))
+        return;
     tf_guest_call(sub_000E6FD0, car, args, 2);
 }
 
 static void tyre_force_call_SolveDrivetrainAWD(uint32_t car, uint32_t out, uint32_t dt)
 {
     const uint32_t args[2] = { out, dt };
+    if (FZ_HOT() == 1 && CCarDynamics_TrySolveDrivetrain(car, out, 1))
+        return;
     tf_guest_call(sub_000E75C0, car, args, 2);
 }
 

@@ -46,6 +46,7 @@
 #include "tyre_force.h"
 #include "tyre_ground.h"
 #include "car.h"
+#include "drivetrain.h"
 
 /* A field of an object by its byte offset: float, uint32, byte, double. */
 #define CF(p, off)  (*(float *)((uint8_t *)(p) + (off)))
@@ -138,6 +139,8 @@ static __forceinline double car_pop_x87(void)
 
 static __declspec(noinline) double car_call_EvalTorqueCurve(uint32_t engine, float throttle, float speed)
 {
+    if (FZ_HOT() == 1 && nm_no_nan(&throttle, 1) && nm_no_nan(&speed, 1))
+        return Engine_EvalTorqueCurve(engine, throttle, speed);
     CAR_PUSH(nm_bits(&speed));
     CAR_PUSH(nm_bits(&throttle));
     car_call(sub_000DB600, engine);
@@ -174,6 +177,8 @@ static void car_call_KeepTyresOnSurface(uint32_t car)
 
 static void car_call_UpdateBrakesAndTraction(uint32_t car, const CarTime *t)
 {
+    if (FZ_HOT() == 1 && CCarDynamics_TryUpdateBrakesAndTraction(car, &t->dt.f))
+        return;
     CAR_PUSH(nm_bits(&t->dt.f));
     car_call(sub_000E8450, car);
 }

@@ -5827,14 +5827,11 @@ void sub_00197420(void) { if (!quit_menu_popup_input()) sub_00197420_gen(); }
 /* Written by scripts/xp/build/native_entries.py from src/native. */
 extern void sub_00072660(void);
 extern void sub_000726E0(void);
-extern void sub_000DB600(void);
 extern void sub_000DBC70(void);
 extern void sub_000DC250(void);
 extern void sub_000DE870(void);
-extern void sub_000E44C0(void);
-extern void sub_000E6FD0(void);
-extern void sub_000E75C0(void);
-extern void sub_000E8450(void);
+extern void sub_000E3F60(void);
+extern void sub_000E4300(void);
 extern void sub_000F78B0(void);
 extern void sub_000F7900(void);
 extern void sub_000FEAD0(void);
@@ -5902,12 +5899,16 @@ extern void sub_003C4420(void);
 #define nat_000DA1B0 sub_000DA1B0_gen
 #define nat_000DA2E0 sub_000DA2E0_gen
 #define nat_000DB260 sub_000DB260_gen
+#define nat_000DB600 sub_000DB600_gen
+#define nat_000DB6E0 sub_000DB6E0_gen
 #define nat_000DBAF0 sub_000DBAF0_gen
 #define nat_000DC1F0 sub_000DC1F0_gen
 #define nat_000DC2F0 sub_000DC2F0_gen
+#define nat_000DCA20 sub_000DCA20_gen
 #define nat_000DD3A0 sub_000DD3A0_gen
 #define nat_000DD6C0 sub_000DD6C0_gen
 #define nat_000DE8D0 sub_000DE8D0_gen
+#define nat_000DE920 sub_000DE920_gen
 #define nat_000DE980 sub_000DE980_gen
 #define nat_000DF200 sub_000DF200_gen
 #define nat_000DF310 sub_000DF310_gen
@@ -5932,7 +5933,9 @@ extern void sub_003C4420(void);
 #define nat_000E2FA0 sub_000E2FA0_gen
 #define nat_000E3150 sub_000E3150_gen
 #define nat_000E32E0 sub_000E32E0_gen
+#define nat_000E44C0 sub_000E44C0_gen
 #define nat_000E4520 sub_000E4520_gen
+#define nat_000E4EF0 sub_000E4EF0_gen
 #define nat_000E5070 sub_000E5070_gen
 #define nat_000E58D0 sub_000E58D0_gen
 #define nat_000E5A00 sub_000E5A00_gen
@@ -5942,7 +5945,10 @@ extern void sub_003C4420(void);
 #define nat_000E6050 sub_000E6050_gen
 #define nat_000E6090 sub_000E6090_gen
 #define nat_000E6A00 sub_000E6A00_gen
+#define nat_000E6FD0 sub_000E6FD0_gen
+#define nat_000E75C0 sub_000E75C0_gen
 #define nat_000E8320 sub_000E8320_gen
+#define nat_000E8450 sub_000E8450_gen
 #define nat_000E8C90 sub_000E8C90_gen
 #define nat_000E9080 sub_000E9080_gen
 #define nat_000E9500 sub_000E9500_gen
@@ -6065,6 +6071,12 @@ void sub_000DA2E0(void) { nat_000DA2E0(); }
 extern void sub_000DB260_gen(void);
 extern void nat_000DB260(void);
 void sub_000DB260(void) { nat_000DB260(); }
+extern void sub_000DB600_gen(void);
+extern void nat_000DB600(void);
+void sub_000DB600(void) { nat_000DB600(); }
+extern void sub_000DB6E0_gen(void);
+extern void nat_000DB6E0(void);
+void sub_000DB6E0(void) { nat_000DB6E0(); }
 extern void sub_000DBAF0_gen(void);
 extern void nat_000DBAF0(void);
 void sub_000DBAF0(void) { nat_000DBAF0(); }
@@ -6074,6 +6086,9 @@ void sub_000DC1F0(void) { nat_000DC1F0(); }
 extern void sub_000DC2F0_gen(void);
 extern void nat_000DC2F0(void);
 void sub_000DC2F0(void) { nat_000DC2F0(); }
+extern void sub_000DCA20_gen(void);
+extern void nat_000DCA20(void);
+void sub_000DCA20(void) { nat_000DCA20(); }
 extern void sub_000DD3A0_gen(void);
 extern void nat_000DD3A0(void);
 void sub_000DD3A0(void) { nat_000DD3A0(); }
@@ -6083,6 +6098,9 @@ void sub_000DD6C0(void) { nat_000DD6C0(); }
 extern void sub_000DE8D0_gen(void);
 extern void nat_000DE8D0(void);
 void sub_000DE8D0(void) { nat_000DE8D0(); }
+extern void sub_000DE920_gen(void);
+extern void nat_000DE920(void);
+void sub_000DE920(void) { nat_000DE920(); }
 extern void sub_000DE980_gen(void);
 extern void nat_000DE980(void);
 void sub_000DE980(void) { nat_000DE980(); }
@@ -6155,9 +6173,15 @@ void sub_000E3150(void) { nat_000E3150(); }
 extern void sub_000E32E0_gen(void);
 extern void nat_000E32E0(void);
 void sub_000E32E0(void) { nat_000E32E0(); }
+extern void sub_000E44C0_gen(void);
+extern void nat_000E44C0(void);
+void sub_000E44C0(void) { nat_000E44C0(); }
 extern void sub_000E4520_gen(void);
 extern void nat_000E4520(void);
 void sub_000E4520(void) { nat_000E4520(); }
+extern void sub_000E4EF0_gen(void);
+extern void nat_000E4EF0(void);
+void sub_000E4EF0(void) { nat_000E4EF0(); }
 extern void sub_000E5070_gen(void);
 extern void nat_000E5070(void);
 void sub_000E5070(void) { nat_000E5070(); }
@@ -6185,9 +6209,18 @@ void sub_000E6090(void) { nat_000E6090(); }
 extern void sub_000E6A00_gen(void);
 extern void nat_000E6A00(void);
 void sub_000E6A00(void) { nat_000E6A00(); }
+extern void sub_000E6FD0_gen(void);
+extern void nat_000E6FD0(void);
+void sub_000E6FD0(void) { nat_000E6FD0(); }
+extern void sub_000E75C0_gen(void);
+extern void nat_000E75C0(void);
+void sub_000E75C0(void) { nat_000E75C0(); }
 extern void sub_000E8320_gen(void);
 extern void nat_000E8320(void);
 void sub_000E8320(void) { nat_000E8320(); }
+extern void sub_000E8450_gen(void);
+extern void nat_000E8450(void);
+void sub_000E8450(void) { nat_000E8450(); }
 extern void sub_000E8C90_gen(void);
 extern void nat_000E8C90(void);
 void sub_000E8C90(void) { nat_000E8C90(); }
