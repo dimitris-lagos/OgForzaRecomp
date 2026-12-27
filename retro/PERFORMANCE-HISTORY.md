@@ -241,3 +241,21 @@ it in a dirty-disc error; none since) costs no measurable speed. One audio
 underrun in the race in run 3, at a 527 ms frame; none in the others. Open:
 one run stopped responding in the Options menu, cause unknown, so this build
 is a test build and not a release.
+
+XP test builds with whole call trees of the simulation in native C, 2026-12-27
+(125 functions) and 2026-12-28 (177 functions, and cheaper scalar SSE loads in
+the lifted code). Same replay and window as above, two runs each:
+
+| Run | fps mean | 1% low | 0.1% low | min | frame ms mean / p99 / p99.9 / max | cores |
+|---|---|---|---|---|---|---|
+| 125 native, run 1 | 15.1 | 5.3 | 1.9 | 1.9 | 66.3 / 113 / 485 / 533 | 0.83 |
+| 125 native, run 2 | 15.2 | 5.6 | 2.0 | 2.0 | 65.6 / 116 / 269 / 510 | 0.88 |
+| 177 native, run 1 | 15.6 | 5.6 | 1.8 | 1.8 | 64.2 / 119 / 214 / 548 | 0.88 |
+| 177 native, run 2 | 15.8 | 5.8 | 1.9 | 1.9 | 63.5 / 107 / 262 / 536 | 0.88 |
+
+The first step gives about 30% over the builds with 11.6-11.8 fps, the second
+about 3.5% more. CPU per frame after it: game thread 20.5 ms, graphics thread
+28 ms (about 15 ms of it in the driver's glDrawElements), mixer 5.7 ms. The
+graphics thread is now the larger part. No underrun in the race, no dirty-disc
+error. One more run does not count: the replay stood still after its restart,
+which also happened once with the build before the native code.
