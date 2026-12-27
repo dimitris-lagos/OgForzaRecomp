@@ -5818,16 +5818,22 @@ void sub_00197420(void) { if (!quit_menu_popup_input()) sub_00197420_gen(); }
 #define nat_000F6C60 sub_000F6C60_gen
 #define nat_000F9DB0 sub_000F9DB0_gen
 #endif
-extern void nat_00057E90(void), sub_00057E90_gen(void);
+extern void sub_00057E90_gen(void);
+extern void nat_00057E90(void);
 void sub_00057E90(void) { nat_00057E90(); }
-extern void nat_000804B0(void), sub_000804B0_gen(void);
+extern void sub_000804B0_gen(void);
+extern void nat_000804B0(void);
 void sub_000804B0(void) { nat_000804B0(); }
-extern void nat_000804E0(void), sub_000804E0_gen(void);
+extern void sub_000804E0_gen(void);
+extern void nat_000804E0(void);
 void sub_000804E0(void) { nat_000804E0(); }
-extern void nat_000F6A70(void), sub_000F6A70_gen(void);
+extern void sub_000F6A70_gen(void);
+extern void nat_000F6A70(void);
 void sub_000F6A70(void) { nat_000F6A70(); }
-extern void nat_000F6C60(void), sub_000F6C60_gen(void);
+extern void sub_000F6C60_gen(void);
+extern void nat_000F6C60(void);
 void sub_000F6C60(void) { nat_000F6C60(); }
-extern void nat_000F9DB0(void), sub_000F9DB0_gen(void);
+extern void sub_000F9DB0_gen(void);
+extern void nat_000F9DB0(void);
 void sub_000F9DB0(void) { nat_000F9DB0(); }
 /* END agent-managed:native-entries */
