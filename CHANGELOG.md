@@ -7,6 +7,12 @@ before they were proposed upstream. Kept from the port's earlier README.
 
 **Settings window**
 
+- **A "High quality" preset** beside "Low PC": Direct3D 11, 2x2 supersampling,
+  16x anisotropic filtering, sharp cut-outs, the shader pre-cache, the executor
+  on two threads, high detail cars, track and textures, and a **texture cache of
+  8192**. High detail with the default of 2048 made up to 1200 textures again in
+  every frame of a Tokyo race with 8 cars. Resolution, window, frame rate, sound
+  and logs stay as they are. Changing any setting turns the preset to Custom.
 - **The sound engine is the first row under "Audio", and the rows below follow
   it.** It used to sit under "Game", and the settings of both engines were
   listed whichever was chosen. The emulated Xbox sound chip lists its DSP

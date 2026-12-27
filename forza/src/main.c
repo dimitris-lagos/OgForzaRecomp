@@ -1105,6 +1105,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         recomp_launcher_set_title_low_pc("dsound_fx", "0");
         recomp_launcher_set_title_low_pc("track_tex", "original");
         recomp_launcher_set_title_low_pc("tex_pack", "off");
+        /* High quality: every model and texture at its best; the runtime's part
+         * brings the texture cache that many cars at high detail need. */
+        recomp_launcher_set_title_high("car_lod", "high");
+        recomp_launcher_set_title_high("track_lod", "high");
+        recomp_launcher_set_title_high("track_tex", "full");
+        recomp_launcher_set_title_high("cube_faces", "");
+        recomp_launcher_set_title_high("cube_cull", "");
+        recomp_launcher_set_title_high("world_cull", "");
+        recomp_launcher_set_title_high("far_cars", "");
+        recomp_launcher_set_title_high("proj_shadows", "");
     }
     if (!recomp_launcher_run("Forza Motorsport"))
         return 0;
