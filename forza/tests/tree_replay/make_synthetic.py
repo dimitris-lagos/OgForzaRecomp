@@ -196,7 +196,7 @@ def main():
             raise SystemExit("too many cases for the stack")
         m.u32(esp, RETURN, *stack)
         regs = [root, 0x55555555, ecx, 0x55555556, 0x11111111, 0x22222222, 0x33333333, 0x44444444, esp, 0x44444444, FS, 0x202]
-        states.append(STATE.pack(*(regs + [1, 0, 0] + [0x007F, 0, 0x1F80, 0x007F, 0x1F80] + [0.0] * 8 + [0] * 32 + [0] * 8)))
+        states.append(STATE.pack(*(regs + [0, 0, 0] + [0x007F, 0, 0x1F80, 0x007F, 0x1F80] + [0.0] * 8 + [0] * 32 + [0] * 8)))
 
     for _ in range(args.cases):
         tyres(m, r, call)

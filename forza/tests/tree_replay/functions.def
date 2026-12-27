@@ -24,9 +24,9 @@ FN(0x002515A0, hot_002515A0, "fp")
 FN(0x00243F30, hot_00243F30, "fp")
 FN(0x00243F70, hot_00243F70, "eax")
 FN(0x00244030, hot_00244030, "eax")
-FN(0x00243E80, hot_00243E80, "eax")
+FN(0x00243E80, nat_00243E80, "eax")
 FN(0x002587B0, hot_002587B0, "fp")
-FN(0x00258A60, hot_00258A60, "fp")
+FN(0x00258A60, nat_00258A60, "fp")
 /* BEGIN agent-managed:native-k1 */
 /* kernels of the physics (src/native/kernels.c) */
 FN(0x000804B0, nat_000804B0, "fp")

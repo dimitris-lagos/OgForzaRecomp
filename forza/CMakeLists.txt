@@ -85,6 +85,7 @@ if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     file(GLOB NATIVE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/native/*.c)
     set_source_files_properties(${NATIVE_SOURCES} PROPERTIES COMPILE_OPTIONS "/Oi;/GS-;/Gy")
     list(APPEND GAME_SOURCES ${NATIVE_SOURCES})
+    set_source_files_properties(src/recomp_manual.c PROPERTIES COMPILE_DEFINITIONS FZ_NATIVE_FILES)
 endif()
 
 add_executable(${PROJECT_NAME} WIN32
