@@ -55,6 +55,18 @@ before they were proposed upstream. Kept from the port's earlier README.
   starts with OpenGL. `tests/launcher_settings` covers the order, the
   conditions and the list for each combination.
 
+**Texture packs and file reads (runtime forza-2026.12.27)**
+
+- **The pictures of a texture pack load in the background.** Each was read and
+  decoded in the frame that first drew it, up to 0.8 s for a large one. The
+  game's own texture is drawn until the picture is ready.
+  `RECOMP_TEX_PACK_AHEAD` is the memory in MB for pictures loaded before they
+  are drawn.
+- **No more "dirty disc" from a read that finished in two steps.** The game could
+  take a buffer whose data had not arrived yet. Seen on a PC with one processor.
+- **OpenGL** tries a texture the driver refused less and less often, and takes
+  memory for vertices made by the CPU only where there are any.
+
 **Graphics and guest threads (runtime forza-2026.12.25)**
 
 - **Direct3D 11 at 16:9 shows clean reflections.** The faces of the cube map
