@@ -5,6 +5,30 @@ before they were proposed upstream. Kept from the port's earlier README.
 
 ### Unreleased
 
+**Cars and the garage**
+
+- **The game takes any number of cars.** It had room for 300, and a car with a
+  number of 256 or more made it write over other data of the profile. With more
+  than 300 in the game folder's `carlist.xml` the port keeps the list itself,
+  and it reads the picture sheets after `CarIcons5.xpr`. `FZ_CAR_LIST=0` is the
+  old behaviour, for the original game folder only.
+- **A message instead of a damaged profile.** A profile, replay or ghost with an
+  added car is not loaded with a game folder that lacks the car: a message names
+  the car's number, the program ends, and the profile stays as it was last
+  saved. See the README, section 3.
+- **Long car lists are fast.** 871 cars of one maker took about 820 ms a frame
+  in "Buy Cars", and take 7 ms now.
+- **The garage shows the right picture of a car you buy.** It was black: the
+  game draws the picture on the graphics card and reads it back, and the port
+  gave it empty memory. Cars bought before keep the black picture until the game
+  draws it again. `RECOMP_NV2A_CPU_READ=0` is the old behaviour. The runtime's
+  part is `nv2a_cpu_read()`, for all four graphics back ends;
+  `tests/nv2a_cpu_read` covers it, and `forza/tests/car_list` and
+  `forza/tests/text_rows` the lists.
+- **An existing lift must be made again**: the port replaces more of the game's
+  functions. `build.cmd` without `--skip-pipeline` does it, and the build stops
+  with a message on an old one.
+
 **Settings window**
 
 - **A "High quality" preset** beside "Low PC": Direct3D 11, 2x2 supersampling,

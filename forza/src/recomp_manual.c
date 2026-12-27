@@ -55,6 +55,7 @@ extern volatile uint64_t g_icall_count;
 #include "recomp_types.h"
 #include "recomp_manual_memory.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
+#include "car_list.h"
 #include "quit_menu.h"
 
 extern void xbox_async_io_dump_recent(const char *why);   /* kernel.h */
@@ -3617,6 +3618,40 @@ void sub_003BD550(void)
     }
 }
 
+/* Lock2DSurface (0x003BF720; resource, face, level, D3DLOCKED_RECT *, RECT *,
+ * flags; ret 24): the one function behind D3DSurface_LockRect and
+ * D3DTexture_LockRect. A surface the GPU drew is on the host's card, not in
+ * guest memory: the picture of a new car for the garage (0x33B9F0) is drawn,
+ * locked and compressed by the CPU, and came out black; a livery to be saved
+ * (0x1C83D0) goes the same way. The library's own body waits first; then the
+ * runtime writes the pixels the lock covers, if the GPU has newer ones
+ * (nv2a_cpu_read.h). D3DLOCK_NOOVERWRITE (0x20) waits for nothing and promises
+ * not to touch what is in use: no pixels are fetched for it. */
+extern void sub_003BF720_gen(void);
+extern int nv2a_cpu_read(uint32_t va, uint32_t bytes);                     /* nv2a_cpu_read.h */
+
+void sub_003BF720(void)
+{
+    const uint32_t res = MEM32(g_esp + 4), level = MEM32(g_esp + 12);
+    const uint32_t out = MEM32(g_esp + 16), box = MEM32(g_esp + 20), flags = MEM32(g_esp + 24);
+    uint32_t format, size, rows;
+
+    sub_003BF720_gen();
+    if (flags & 0x20)
+        return;
+    format = MEM32(res + 0xC);
+    size = MEM32(res + 0x10);               /* 0: a power of two, its logs in format */
+    rows = size ? (size >> 12 & 0xFFF) + 1 : 1u << (format >> 24 & 0xF) >> level;
+    if (box)
+        rows = MEM32(box + 12) - MEM32(box + 4);
+    switch (format >> 8 & 0xFF) {
+    case 0x0C: case 0x0E: case 0x0F:        /* DXT: a row of blocks for four lines */
+        rows = (rows + 3) / 4;
+        break;
+    }
+    nv2a_cpu_read(MEM32(out + 4), MEM32(out) * (rows ? rows : 1));
+}
+
 /* CDevice_KickOff (0x3BD370, thiscall on the device, fpo leaf): hands the
  * push buffer written so far to the GPU. As the title's code, except the
  * write-buffer flush: the title sets 0x100410 bit 16 and spins until it
@@ -4841,20 +4876,31 @@ void sub_003BAA40(void)
 /* BEGIN hot-equiv (tests/hot_equiv compiles this part against the lifted code)
  * Same picture, less work. FZ_NATIVE_HOT=verify runs the lifted code as well,
  * compares the results and counts them in the run log. */
-enum { FZ_HC_TEXTURE, FZ_HC_BOX, FZ_HC_COLOUR, FZ_HC_LEADER, FZ_HC_TEXT,
+enum { FZ_HC_TEXTURE, FZ_HC_BOX, FZ_HC_COLOUR, FZ_HC_LEADER, FZ_HC_TEXT, FZ_HC_ROW,
        FZ_HC_TYRE, FZ_HC_LINE, FZ_HC_SPEED, FZ_HC_TOUCH, FZ_HC_CLEAR, FZ_HC_ASLEEP, FZ_HC_COUNT };
+
+static const char *const fz_hot_name[FZ_HC_COUNT] = { "texture handles", "car boxes", "colours", "leader", "text sizes", "text rows (height)",
+                                                 "tyre scales", "racing line", "AI speeds", "triangles", "bodies clear of the track", "sleeping objects" };
+static uint32_t fz_hot_n[FZ_HC_COUNT], fz_hot_wrong[FZ_HC_COUNT];
 
 static void fz_hot_check(int k, int same)
 {
-    static const char *const name[FZ_HC_COUNT] = { "texture handles", "car boxes", "colours", "leader", "text sizes",
-                                                     "tyre scales", "racing line", "AI speeds", "triangles", "bodies clear of the track", "sleeping objects" };
-    static const uint32_t every[FZ_HC_COUNT] = { 0x3FFFFu, 0x1FFFu, 0x7FFFFu, 0xFFFFu, 0x1FFFFu,
+    static const uint32_t every[FZ_HC_COUNT] = { 0x3FFFFu, 0x1FFFu, 0x7FFFFu, 0xFFFFu, 0x1FFFFu, 0xFFFu,
                                                    0x3FFFFu, 0xFFFFFu, 0xFFFFFu, 0xFFFFFu, 0xFFFFu, 0xFFFFu };
-    static uint32_t n[FZ_HC_COUNT], wrong[FZ_HC_COUNT];
 
-    wrong[k] += !same;
-    if (!(++n[k] & every[k]) || (!same && wrong[k] < 8))
-        fprintf(stderr, "[FZ-HOT] %s %u, wrong %u\n", name[k], n[k], wrong[k]);
+    fz_hot_wrong[k] += !same;
+    if (++fz_hot_n[k] == 1u || !(fz_hot_n[k] & every[k]) || (!same && fz_hot_wrong[k] < 8))
+        fprintf(stderr, "[FZ-HOT] %s %u, wrong %u\n", fz_hot_name[k], fz_hot_n[k], fz_hot_wrong[k]);
+}
+
+/* The totals, when the program ends (main.c). Without "verify" there are none. */
+void fz_hot_report(void);
+void fz_hot_report(void)
+{
+    int k;
+    for (k = 0; k < FZ_HC_COUNT; k++)
+        if (fz_hot_n[k])
+            fprintf(stderr, "[FZ-HOT] at the end: %s %u, wrong %u\n", fz_hot_name[k], fz_hot_n[k], fz_hot_wrong[k]);
 }
 
 /* TextureHandle_GetTexture (0x001D1650, thiscall: the handle; 230 calls a
@@ -5046,8 +5092,56 @@ static uint32_t fz_glyph(uint32_t font, uint16_t ch)
     return ch > MEM16(font + 0x30) ? glyphs : glyphs + MEM16(MEM32(font + 0x34) + ch * 2u) * 24u;
 }
 
-extern void sub_0027FEB0(void);
+/* The two loops which go through a text row by row ask for the size of each row
+ * once they know where the next one starts: CXBFont_DrawTextInRect (0x00279720,
+ * next row in ebx) and the height of a wrapped text (0x00278B00, in edi). Both
+ * pass "first line only", which GlyphCache_MeasureText (0x00287690) does not
+ * get: with a font in the glyph cache every row measures all the rest of the
+ * text, 0.8 s a frame for the names of 871 cars. They read the height only,
+ * and that is the font's, whatever the text. So: this row alone.
+ *
+ * The glyph cache ends up the same. A measure moves each glyph to the front of
+ * the list of the last used ones; the order that stays is that of each glyph's
+ * last place in the text, which lies in the row that is measured last with it,
+ * now as before. That holds if the loop gets to the last row: a text that does
+ * not scroll (byte +0x278 of the first loop's frame is 0) can end early with
+ * an ellipsis, so it is left to the title. A missing glyph is asked for when
+ * the text gets to it, in the same order. (The cache holds 1024 glyphs, 0x281FD0;
+ * with one too small for the glyphs of a single text it would not be so.)
+ *
+ * tests/text_rows compares the picture and the cache with the title's. "verify"
+ * cannot: the full measure runs last there and leaves the title's cache, and the
+ * height does not depend on the text. It shows that this runs, and the height.
+ *
+ * Returns 1 when done. The width and eax (a glyph is missing), which neither
+ * loop reads, are the row's. */
 extern void sub_002788E0_gen(void);
+static int fz_measure_row(uint32_t font, int mode)
+{
+    const uint32_t sp = g_esp, from = MEM32(sp), text = MEM32(sp + 4), out_h = MEM32(sp + 12);
+    const uint32_t next = from == 0x00279A03u ? g_ebx : from == 0x00278BABu ? g_edi : 0u;
+    uint32_t args[6];
+
+    if (next <= text || ((next - text) & 1u) || MEM32(sp + 16) != 1u || MEM32(sp + 20) != 0xFFFFFFFFu)
+        return 0;                           /* also the last row: next is 0 */
+    if (from == 0x00279A03u && !MEM8(sp + 24u + 0x278u))
+        return 0;
+    memcpy(args, (void *)XBOX_PTR(sp), sizeof args);
+    MEM32(sp + 20) = (next - text) / 2u;
+    g_ecx = font;
+    sub_002788E0_gen();
+    if (mode == 2) {
+        const uint32_t height = MEM32(out_h);
+        g_esp = sp;
+        memcpy((void *)XBOX_PTR(sp), args, sizeof args);
+        g_ecx = font;
+        sub_002788E0_gen();
+        fz_hot_check(FZ_HC_ROW, MEM32(out_h) == height);
+    }
+    return 1;
+}
+
+extern void sub_0027FEB0(void);
 void sub_002788E0(void)
 {
     const int mode = FZ_HOT();
@@ -5066,6 +5160,8 @@ void sub_002788E0(void)
     sub_0027FEB0();                       /* FontCache_GetSlot, cdecl */
     g_esp += 4;
     if (g_eax) {
+        if (fz_measure_row(font, mode))
+            return;
         g_ecx = font;
         sub_002788E0_gen();
         return;
@@ -5805,3 +5901,64 @@ void sub_001A2110(void) { if (!quit_menu_choice()) sub_001A2110_gen(); }
 void sub_001A1060(void) { if (!quit_menu_answer()) sub_001A1060_gen(); }
 void sub_001988A0(void) { if (!quit_menu_front_end()) sub_001988A0_gen(); }
 void sub_00197420(void) { if (!quit_menu_popup_input()) sub_00197420_gen(); }
+
+/* ── More than 300 cars (car_list.c) ───────────────────────── */
+
+/* What car_list.c calls: the lift keeps the names this file mentions. */
+extern void sub_0005BC00(void);
+extern void sub_000644A0(void);
+extern void sub_001421C0(void);
+extern void sub_001BF730(void);
+extern void sub_001C0010(void);
+extern void sub_0027A7B0(void);
+extern void sub_0027AF40(void);
+extern void sub_002F8078(void);
+extern void sub_0033B9F0(void);
+extern void sub_00371F20(void);
+
+extern void sub_0027A960_gen(void);
+extern void sub_00044340_gen(void);
+extern void sub_00052A00_gen(void);
+extern void sub_001F2B10_gen(void);
+extern void sub_00056A40_gen(void);
+extern void sub_00056B40_gen(void);
+extern void sub_0021EBF0_gen(void);
+extern void sub_0016B0E0_gen(void);
+extern void sub_00058040_gen(void);
+extern void sub_00179C40_gen(void);
+extern void sub_000550D0_gen(void);
+extern void sub_00372280_gen(void);
+extern void sub_00371B70_gen(void);
+extern void sub_00371870_gen(void);
+extern void sub_003718C0_gen(void);
+void sub_0027A960(void) { if (!car_list_root()) sub_0027A960_gen(); }
+void sub_00044340(void) { sub_00044340_gen(); car_list_loaded(); }
+void sub_00052A00(void) { if (!car_list_by_ordinal()) sub_00052A00_gen(); }
+void sub_001F2B10(void) { if (!car_list_by_name()) sub_001F2B10_gen(); }
+void sub_00056A40(void) { if (!car_list_entry_known()) sub_00056A40_gen(); }
+void sub_00056B40(void) { if (!car_list_entry_known()) sub_00056B40_gen(); }
+void sub_0021EBF0(void) { if (!car_list_names()) sub_0021EBF0_gen(); }
+void sub_0016B0E0(void)
+{
+    const uint32_t from = MEM32(g_esp);
+    sub_0016B0E0_gen();
+    g_eax = car_list_bit(g_eax, from);
+}
+void sub_00058040(void)
+{
+    const uint32_t from = MEM32(g_esp), to = MEM32(g_esp + 4u);
+    sub_00058040_gen();
+    car_list_reward(to, from);
+}
+void sub_00179C40(void)
+{
+    const uint32_t from = MEM32(g_esp), table = MEM32(g_ecx);
+    sub_00179C40_gen();
+    if (g_eax & 0xFFu)
+        car_list_garage(table, from);
+}
+void sub_000550D0(void) { car_list_parts(); sub_000550D0_gen(); }
+void sub_00372280(void) { if (!car_icons_create()) sub_00372280_gen(); }
+void sub_00371B70(void) { car_icons_destroy(); sub_00371B70_gen(); }
+void sub_00371870(void) { if (!car_icons_get()) sub_00371870_gen(); }
+void sub_003718C0(void) { if (!car_icons_draw()) sub_003718C0_gen(); }

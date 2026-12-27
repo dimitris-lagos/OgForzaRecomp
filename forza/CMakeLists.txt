@@ -66,6 +66,7 @@ set(GAME_SOURCES
     src/main.c
     src/recomp_manual.c
     src/dsound_hle.c        # FZ_DSOUND: DirectSound in software
+    src/car_list.c          # more than 300 cars (FZ_CAR_LIST)
     src/quit_menu.c         # "Quit Game" in the title's menus (FZ_QUIT_MENU)
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c
@@ -82,6 +83,17 @@ add_executable(${PROJECT_NAME} WIN32
     ${GAME_SOURCES}
     ${RECOMP_GEN_SOURCES}
 )
+
+# car_list.h tells callers apart by the return addresses in the lifted code; no
+# build from a lift without them (a profile could be damaged).
+set(LIFT_CHECKED ${CMAKE_CURRENT_BINARY_DIR}/check_lift.stamp)
+add_custom_command(OUTPUT ${LIFT_CHECKED}
+    COMMAND ${CMAKE_COMMAND} -D GEN=${RECOMP_GEN_DIR} -D STAMP=${LIFT_CHECKED}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_lift.cmake
+    DEPENDS ${RECOMP_GEN_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_lift.cmake
+    COMMENT "Checking the lifted code for the calls of car_list.h" VERBATIM)
+add_custom_target(check_lift DEPENDS ${LIFT_CHECKED})
+add_dependencies(${PROJECT_NAME} check_lift)
 
 # The GP's effects program compiled ahead of time (src/gp/gp_effects.c,
 # generated ahead of time from a race recording of the DSP; optional,

@@ -906,10 +906,29 @@ static void fz_runtime_after_settings(void)
 
 /* ── WinMain ───────────────────────────────────────────────── */
 
+void fz_hot_report(void);                /* recomp_manual.c: FZ_NATIVE_HOT=verify */
+
 static void flush_log(const char *why)
 {
     (void)why;
+    fz_hot_report();
     recomp_log_flush();
+}
+
+/* The game cannot go on with its cars. The thread that comes here is the one
+ * that loads them, and it keeps the title's processor (RECOMP_GUEST_LOCK=1)
+ * while the message is up. Another thread of the title can still finish the one
+ * kernel call it is in, a file write among them, and then waits: what the end
+ * of the program can cut is what closing the window can.
+ * "Full screen" is a window of the monitor's size: the message goes before it. */
+void car_list_stop(const char *text);   /* car_list.h, which needs the lifted code's registers */
+void car_list_stop(const char *text)
+{
+    fprintf(stderr, "[CARS] %s\n", text);
+    recomp_exit_hook_run("car list");
+    recomp_log_flush();
+    MessageBoxA(NULL, text, "Forza Motorsport", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    TerminateProcess(GetCurrentProcess(), 1);
 }
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,

@@ -80,6 +80,22 @@ saving. On the keyboard Start is Enter, and A, B, Y are Z, X, V; in those six
 menus Enter no longer selects an entry, Z does.
 `FZ_QUIT_MENU=0` in the environment gives the original menus.
 
+The game has room for 300 cars. When the game folder has more in its
+`carlist.xml`, the port keeps the list itself, and it also reads the picture
+sheets after `CarIcons5.xpr`. `FZ_CAR_LIST=0` in the environment gives the
+original list. That is only for the original game folder: one with more than
+300 cars does not run that way.
+
+**A profile that owns an added car belongs to that game folder and to this
+port.** The saves are the same for every game folder. With a folder that lacks
+the car, the port ends with a message that names the car's number, and leaves
+the profile as it is. The same message ends the program when you choose
+"Profile to Profile" with a profile that owns such a car, or open a replay or
+ghost with one; the replay or ghost does it each time until you remove its
+file. An older build of the port or the console has no such check and may
+damage the profile. Keep a copy of your saves before you buy or win an added
+car.
+
 ## 4. Update
 
 ```
