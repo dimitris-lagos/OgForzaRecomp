@@ -1,1 +1,31 @@
-/* src/native/render_state.c: see functions.def for the form of a line */
+/* src/native/render_state.c: see functions.def for the form of a line. No part
+ * of the simulation step draws, so the races do not reach these. */
+FN(0x001DA100, nat_001DA100, "void elsewhere")
+FN(0x001DA670, nat_001DA670, "void elsewhere")
+FN(0x001DA830, nat_001DA830, "void elsewhere")
+FN(0x001DAA70, nat_001DAA70, "void elsewhere")
+FN(0x001DAB10, nat_001DAB10, "void elsewhere")
+FN(0x001D9EF0, nat_001D9EF0, "void elsewhere")
+FN(0x001D8D80, nat_001D8D80, "void elsewhere")
+FN(0x001D8DC0, nat_001D8DC0, "void elsewhere")
+FN(0x001D8E00, nat_001D8E00, "void elsewhere")
+FN(0x001D8E40, nat_001D8E40, "void elsewhere")
+FN(0x001D8E80, nat_001D8E80, "void elsewhere")
+FN(0x003BACA0, nat_003BACA0, "void elsewhere")
+FN(0x003BACE0, nat_003BACE0, "void elsewhere")
+FN(0x003BAD40, nat_003BAD40, "void elsewhere")
+FN(0x003BAD90, nat_003BAD90, "void elsewhere")
+FN(0x003BADD0, nat_003BADD0, "void elsewhere")
+FN(0x003B7500, nat_003B7500, "void elsewhere")
+FN(0x00025800, nat_00025800, "void elsewhere")
+FN(0x00032AB0, nat_00032AB0, "void elsewhere")
+FN(0x003BB5D0, nat_003BB5D0, "void elsewhere")
+FN(0x003BD810, nat_003BD810, "eax elsewhere")
+/* 0x003B87F0 calls 0x003B80D0 next with ecx as it was */
+FN(0x003B82C0, nat_003B82C0, "eax ecx elsewhere")
+FN(0x003BB080, nat_003BB080, "void elsewhere")
+FN(0x003BB970, nat_003BB970, "void elsewhere")
+FN(0x003C0290, nat_003C0290, "eax elsewhere")
+/* the two of the library that send constants, for the lifted callers left */
+FN(0x003BB4A0, nat_003BB4A0, "void elsewhere")
+FN(0x003BB4F0, nat_003BB4F0, "void elsewhere")

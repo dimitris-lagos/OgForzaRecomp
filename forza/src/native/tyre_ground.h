@@ -24,7 +24,7 @@
 #define CAR_FORWARD       0x028
 #define CAR_VELOCITY      0x034     /* three floats */
 #define CAR_RADIUS        0x100     /* of the sphere about the body */
-#define CAR_STEER         0x2E4     /* float: the steering's part of a wheel's angle */
+#define CAR_WHEEL_STEER         0x2E4     /* float: the steering's part of a wheel's angle */
 #define CAR_WHEELS        0xE84
 #define CAR_GROUND_POINT  0x1AE8    /* three floats: the plane under the car */
 #define CAR_GROUND_NORMAL 0x1AF4    /* three floats */
@@ -84,6 +84,10 @@
 void CCarDynamics_IntersectTyres(uint32_t car, uint32_t polys, uint32_t count, int force);
 /* 0x000E6050: the four tyres on the planes of the contacts they have. */
 void CCarDynamics_KeepTyresOnSurface(uint32_t car);
+
+/* No NaN in the frame and wheels of a car: what the functions here ask for at
+ * a guest entry, and a native caller before it calls them. */
+int ground_car_ok(uint32_t car);
 /* 0x000E5FA0: body, suspension and tyres against these triangles; 1 if the
  * body touched one. The body's part (0x000FEAD0) is a call of guest code. */
 uint32_t CCarDynamics_CollideWithWorld(uint32_t car, uint32_t polys, uint32_t count, const float *dt);

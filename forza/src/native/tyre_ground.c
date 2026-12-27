@@ -1081,7 +1081,7 @@ static __declspec(noinline) void ground_wheel_transform(uint32_t car, uint32_t w
     axis[3] = 0.0f;                         /* the kernel loads pairs */
     if (((const uint32_t *)w)[WH_STEERED / 4]) {
         x = _mm_setzero_ps(); t = x;
-        NM_L(x, w + WH_TOE / 4); x = NM_ADD(x, NM_M(NM_F(car + CAR_STEER)));
+        NM_L(x, w + WH_TOE / 4); x = NM_ADD(x, NM_M(NM_F(car + CAR_WHEEL_STEER)));
         NM_L(t, w + WH_STEER / 4); NM_ST(&angle, NM_ADD(t, x));
         NM_L(t, w + WH_STEER_LAG / 4); NM_ST(&lag, NM_ADD(t, x));
 #define TURNED(o, j) do {                                                            \
@@ -1387,10 +1387,10 @@ static int ground_collide_with_track(uint32_t body, const float *dt)
 
 /* No NaN in what this family reads of a car: its frame, and each wheel's
  * measures. The triangles are the track's file and hold none. */
-static int ground_car_ok(uint32_t car)
+int ground_car_ok(uint32_t car)
 {
     int k;
-    if (!nm_no_nan(NM_F(car + CAR_FRAME), 15) || !nm_no_nan(NM_F(car + CAR_STEER), 1))
+    if (!nm_no_nan(NM_F(car + CAR_FRAME), 15) || !nm_no_nan(NM_F(car + CAR_WHEEL_STEER), 1))
         return 0;
     for (k = 0; k < 4; k++) {
         const float *w = NM_F(car + CAR_WHEELS + k * WH_SIZE);
