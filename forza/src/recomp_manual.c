@@ -5807,3 +5807,27 @@ void sub_001A2110(void) { if (!quit_menu_choice()) sub_001A2110_gen(); }
 void sub_001A1060(void) { if (!quit_menu_answer()) sub_001A1060_gen(); }
 void sub_001988A0(void) { if (!quit_menu_front_end()) sub_001988A0_gen(); }
 void sub_00197420(void) { if (!quit_menu_popup_input()) sub_00197420_gen(); }
+
+/* BEGIN agent-managed:native-entries */
+/* Written by scripts/xp/build/native_entries.py from src/native. */
+#if !defined(_M_IX86)     /* the native files are x87 and SSE1 code for 32-bit builds */
+#define nat_00057E90 sub_00057E90_gen
+#define nat_000804B0 sub_000804B0_gen
+#define nat_000804E0 sub_000804E0_gen
+#define nat_000F6A70 sub_000F6A70_gen
+#define nat_000F6C60 sub_000F6C60_gen
+#define nat_000F9DB0 sub_000F9DB0_gen
+#endif
+extern void nat_00057E90(void), sub_00057E90_gen(void);
+void sub_00057E90(void) { nat_00057E90(); }
+extern void nat_000804B0(void), sub_000804B0_gen(void);
+void sub_000804B0(void) { nat_000804B0(); }
+extern void nat_000804E0(void), sub_000804E0_gen(void);
+void sub_000804E0(void) { nat_000804E0(); }
+extern void nat_000F6A70(void), sub_000F6A70_gen(void);
+void sub_000F6A70(void) { nat_000F6A70(); }
+extern void nat_000F6C60(void), sub_000F6C60_gen(void);
+void sub_000F6C60(void) { nat_000F6C60(); }
+extern void nat_000F9DB0(void), sub_000F9DB0_gen(void);
+void sub_000F9DB0(void) { nat_000F9DB0(); }
+/* END agent-managed:native-entries */

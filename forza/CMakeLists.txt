@@ -79,6 +79,14 @@ set(GAME_SOURCES
 #   src/recomp/recomp_dispatch.h     - binary search dispatch table
 #   src/recomp/recomp_types.h        - register model, ICALL macros, MEM helpers
 
+# Functions of the title written by hand for 32-bit builds (x87 and SSE1);
+# elsewhere recomp_manual.c leads their wrappers to the lifted code.
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    file(GLOB NATIVE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/native/*.c)
+    set_source_files_properties(${NATIVE_SOURCES} PROPERTIES COMPILE_OPTIONS "/Oi;/GS-;/Gy")
+    list(APPEND GAME_SOURCES ${NATIVE_SOURCES})
+endif()
+
 add_executable(${PROJECT_NAME} WIN32
     ${GAME_SOURCES}
     ${RECOMP_GEN_SOURCES}
