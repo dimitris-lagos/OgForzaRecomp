@@ -81,6 +81,7 @@ extern RECOMP_TLS int g_fp_cmp;
 extern RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
 extern RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
 extern ptrdiff_t g_xbox_mem_offset;
+extern int xbox_MemoryLayoutReady(void);   /* xbox_memory_layout.h */
 
 /* ── XBE Constants ─────────────────────────────────────────── */
 
@@ -154,7 +155,8 @@ static void print_guest_context(void *rip)
         fprintf(stderr, "  in %s+0x%llX\n",
                 sym->Name, (unsigned long long)disp);
 
-    if (g_xbox_mem_offset && g_esp) {
+    /* Not a non-zero offset: the identity layout's offset is 0. */
+    if (xbox_MemoryLayoutReady() && g_esp) {
         const uint32_t *sp =
             (const uint32_t *)((uintptr_t)g_xbox_mem_offset + g_esp);
         int shown = 0, i;
