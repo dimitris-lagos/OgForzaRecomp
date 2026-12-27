@@ -220,3 +220,24 @@ Where things stand (0.17.64): approximately 10 fps in Silverstone, 15-20 fps in
 lighter Vancouver races. The single core is nearly saturated (0.84-0.92 cores);
 since 0.17.48 the game thread, not the graphics executor, is the larger of
 the two.
+
+XP test build of 2026-12-27 (0.17.81 sources, new lift and PGO counts, 20
+functions in C, faster DirectSound mixer, file read fix). Silverstone Short
+replay, 8 cars, chase camera, the same 120 s of the replay in every run,
+aligned at its end:
+
+| Run | fps mean | 1% low | 0.1% low | min | frame ms mean / p99 / p99.9 / max | cores |
+|---|---|---|---|---|---|---|
+| 0.17.65 | 10.6 | 3.5 | 1.7 | 1.7 | 94.2 / 198 / 544 / 596 | 0.90 |
+| new, without the file fix | 11.6 | 4.4 | 1.8 | 1.8 | 86.0 / 175 / 290 / 547 | 0.90 |
+| new, run 1 | 11.8 | 4.4 | 1.8 | 1.8 | 84.8 / 162 / 276 / 551 | 0.90 |
+| new, run 2 | 11.7 | 4.0 | 1.6 | 1.6 | 85.3 / 174 / 496 / 608 | 0.89 |
+| new, run 3 | 11.6 | 3.7 | 1.8 | 1.8 | 85.9 / 171 / 527 / 565 | 0.88 |
+
+About 10% more fps than 0.17.65, which has one valid run. CPU per frame: game
+thread 43.3 -> 39.4 ms, graphics executor 28.8 -> 26.6 ms, mixer unchanged at
+6.8 ms. The file read fix (a late event signal ended two of four runs without
+it in a dirty-disc error; none since) costs no measurable speed. One audio
+underrun in the race in run 3, at a 527 ms frame; none in the others. Open:
+one run stopped responding in the Options menu, cause unknown, so this build
+is a test build and not a release.
