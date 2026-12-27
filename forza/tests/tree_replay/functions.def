@@ -57,3 +57,5 @@ FN(0x002788E0, hot_002788E0, "eax elsewhere")
 #include "native_car.def"
 #include "native_wma.def"
 #include "native_drivetrain.def"
+#include "native_ai_driver.def"
+#include "native_world.def"

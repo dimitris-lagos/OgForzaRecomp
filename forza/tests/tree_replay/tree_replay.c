@@ -6,6 +6,7 @@
  *     --mode root    a whole frame of the simulation, all native, against all lifted
  *     --mode faults  mistakes planted in every function: each must be found
  *     --steps N      frames to run from each capture (default 1)
+ *     --some         the images are part of a set: a function they do not reach is no failure
  *     --only A,B     these functions of functions.def (default: all but "elsewhere")
  *     --identity A,B lifted functions against themselves: what the test can follow
  *     --root A       run this function from the captured registers instead
@@ -1102,6 +1103,7 @@ static int frame_sampled(const FzReplayState *from)
 
 /* ---- the report ---- */
 static int mode_root, steps = 1;
+static int some;                    /* --some: other images reach what these do not */
 static int report(void)
 {
     int i, k, bad = 0;
@@ -1119,7 +1121,7 @@ static int report(void)
             for (k = 0; k < FAULTS; k++)
                 if (f->missed[k] || (tested && !f->found[k] && (k != F_VALUE || f->returns_set & (R_FP | R_EAX | R_AX | R_AL))))
                     say = "FAULT NOT FOUND";
-        bad += strcmp(say, "equal") != 0;
+        bad += strcmp(say, "equal") != 0 && !(some && !f->calls && !f->wrong);
         printf("0x%08X %-28s %8u %7u %6u %7u %6u ", f->va, f->name, f->calls, f->samples, f->wrong, f->not_testable, f->fell_back);
         if (f->timed)
             printf("%10.1f %10.1f  %s\n", f->lifted_ns / f->timed, f->native_ns / f->timed, say);
@@ -1316,6 +1318,10 @@ int main(int argc, char **argv)
             if (n == 256)
                 die("too many captures", "");
             files[n++] = a;
+            continue;
+        }
+        if (!strcmp(a, "--some")) {
+            some = 1;
             continue;
         }
         if (!v)
