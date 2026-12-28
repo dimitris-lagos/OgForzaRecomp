@@ -298,6 +298,9 @@ the table above:
 | the same, index lists packed with MMX (D15) | 24.1 | 13.6 | 9.4 | 8.7 | 41.4 / 63 / 86 / 114 | - |
 | the same, 64 MB asked, 38 MB given (D16) | 24.2 | 13.3 | 9.8 | 9.8 | 41.2 / 62 / 90 / 102 | - |
 | as D15, sampled every 100 ms (D17) | 24.2 | 13.8 | 10.6 | 10.5 | 41.4 / 64 / 79 / 96 | - |
+| as D15, index lists kept in 16 bits up to the index buffer (D20) | 24.9 | 13.5 | 9.2 | 8.5 | 40.2 / 62 / 99 / 117 | - |
+| the same again (D21) | 24.8 | 13.3 | 8.4 | 8.4 | 40.3 / 63 / 101 / 119 | - |
 
 Direct3D 9 is now the faster of the two on this PC, and the slow 30 s are gone.
-One run of that series does not count (D14, the replay stood still).
+Three runs of that series do not count: D14, the replay stood still; D18 and
+D19, two jobs ran on the PC at once.
