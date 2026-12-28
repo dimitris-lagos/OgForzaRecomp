@@ -5962,3 +5962,118 @@ void sub_00372280(void) { if (!car_icons_create()) sub_00372280_gen(); }
 void sub_00371B70(void) { car_icons_destroy(); sub_00371B70_gen(); }
 void sub_00371870(void) { if (!car_icons_get()) sub_00371870_gen(); }
 void sub_003718C0(void) { if (!car_icons_draw()) sub_003718C0_gen(); }
+
+/* ── More tracks than a saved Drivatar knows ────────────────── */
+
+/* CRaceTableCollection_ReadIndex (thiscall, ret 8) reads RTCIndex.bin of a
+ * Drivatar. Its "trackStats", one number per track of the track list, take the
+ * size they have in the file; CRaceTableCollection_Save (0x2544B0) writes one
+ * for every track of today's list, whatever the array holds. A Drivatar saved
+ * with 30 tracks and saved again with 32 so gets 8 bytes of the heap behind
+ * the array into its file. Tracks that came later have the number they have in
+ * a new Drivatar, 0. With as many tracks as in the file nothing changes.
+ *   +0x1C the array, +0x20 its length, +0x26 the same as one row of the
+ *   matrix, +0x28 tracks in the list. */
+extern void sub_00253880_gen(void);
+void sub_00253880(void)
+{
+    const uint32_t set = g_ecx;
+    uint32_t result, tracks, known, old, grown, i;
+    sub_00253880_gen();
+    tracks = MEM32(set + 0x28u);
+    known = MEM32(set + 0x20u);
+    old = MEM32(set + 0x1Cu);
+    if (known >= tracks || !old)
+        return;
+    result = g_eax;
+    grown = fz_guest_cdecl(sub_000594D0, 1, tracks * 4u, 0);
+    if (grown) {
+        for (i = 0; i < tracks; i++)
+            MEM32(grown + 4u * i) = i < known ? MEM32(old + 4u * i) : 0u;
+        MEM32(set + 0x1Cu) = grown;
+        MEM32(set + 0x20u) = tracks;
+        MEM16(set + 0x26u) = (uint16_t)tracks;
+        fz_guest_cdecl(sub_00059560, 1, old, 0);
+    }
+    g_eax = result;
+}
+
+/* ── More than 50 track signs ───────────────────────────────── */
+
+/* The track menu (its show function, 0x36AAD0) cuts 50 signs of 108 x 60 out
+ * of ico_tracklogo_sm.xpr and takes the one with a track's "icon" of
+ * tracklist.xml without a look at the number. The sheet has room for 60. A
+ * track with a sign after the 50th got the heap behind the array as its sign,
+ * and the title counted references and called functions through that: the heap
+ * broke, and the menu hung. The other places that show signs and track maps
+ * look at the number themselves.
+ *
+ * 0x141DC0 (cdecl: sheet, width, height, array, count; returns the texture)
+ * adds the places of a sheet to an array. For the track menu it goes on to the
+ * end of the sheet; never fewer than the title asks for, and those the title
+ * made stay as they are.
+ *   array:   +4 the signs, +8 room for (31 bits), +0xC how many
+ *   sign:    0x18 bytes: +4 texture, +8 x, +0xC y, +0x10 width, +0x14 height
+ *   texture: +0x120 the Direct3D one, 0 if not loaded; +0x138 width, +0x13C height */
+#define TRACK_MENU_SHEET 0x0036AB0Bu        /* return addresses in 0x36AAD0 */
+#define TRACK_MENU_ROW   0x0036ABCEu
+extern void sub_00127B60(void);
+extern void sub_00141DC0_gen(void);
+extern void sub_00168A30_gen(void);
+void sub_00141DC0(void)
+{
+    const uint32_t from = MEM32(g_esp), width = MEM32(g_esp + 8u), height = MEM32(g_esp + 0xCu);
+    const uint32_t array = MEM32(g_esp + 0x10u), first = MEM32(array + 0xCu);
+    uint32_t texture, columns, places, made, i;
+    sub_00141DC0_gen();
+    texture = g_eax;
+    if (from != TRACK_MENU_SHEET || !texture || !MEM32(texture + 0x120u) || !width || !height)
+        return;
+    columns = MEM32(texture + 0x138u) / width;
+    places = columns * (MEM32(texture + 0x13Cu) / height);
+    made = MEM32(array + 0xCu) - first;
+    if (places <= made)
+        return;
+    if ((MEM32(array + 8u) & 0x7FFFFFFFu) < first + places) {
+        const uint32_t ecx = g_ecx;
+        g_ecx = array;                      /* thiscall: room for so many, keeps what is there */
+        fz_guest_cdecl(sub_00127B60, 1, first + places, 0);
+        g_ecx = ecx;
+        g_eax = texture;
+    }
+    if (!MEM32(array + 4u) || (MEM32(array + 8u) & 0x7FFFFFFFu) < first + places)
+        return;
+    for (i = made; i < places; i++) {
+        const uint32_t sign = MEM32(array + 4u) + 0x18u * (first + i);
+        MEM32(sign + 4u) = texture;
+        MEMF(sign + 8u) = (float)(i % columns * width);
+        MEMF(sign + 0xCu) = (float)(i / columns * height);
+        MEMF(sign + 0x10u) = (float)width;
+        MEMF(sign + 0x14u) = (float)height;
+    }
+    MEM32(array + 0xCu) = first + places;
+}
+
+/* The constructor of a row (thiscall, ret 0x20; third argument the sign, which
+ * it copies to +0x28). A track whose sign the array does not have gets a row
+ * without one: the title draws nothing where the texture is 0. The menu itself
+ * is what 0x36AAD0 loads from its frame right after the call. */
+void sub_00168A30(void)
+{
+    const uint32_t row = g_ecx, sign = MEM32(g_esp + 0xCu);
+    uint32_t menu, signs, i;
+    if (MEM32(g_esp) != TRACK_MENU_ROW) {
+        sub_00168A30_gen();
+        return;
+    }
+    menu = MEM32(g_esp + 0x3Cu);
+    signs = MEM32(menu + 0x2868u);
+    if (signs && sign >= signs && sign - signs < 0x18u * MEM32(menu + 0x2870u)) {
+        sub_00168A30_gen();
+        return;
+    }
+    MEM32(g_esp + 0xCu) = g_esp + 4u;       /* anything that can be read; cleared below */
+    sub_00168A30_gen();
+    for (i = 0x2Cu; i < 0x40u; i += 4u)
+        MEM32(row + i) = 0;
+}

@@ -25,6 +25,15 @@ before they were proposed upstream. Kept from the port's earlier README.
   part is `nv2a_cpu_read()`, for all four graphics back ends;
   `tests/nv2a_cpu_read` covers it, and `forza/tests/car_list` and
   `forza/tests/text_rows` the lists.
+- **A Drivatar saved with fewer tracks than the game folder has stays whole.**
+  The game wrote a few bytes of other memory into its index when it saved it
+  again. `forza/tests/track_stats` covers it.
+- **Added tracks no longer hang the menus.** The track menu made 50 track signs
+  and took the sign of a track without looking at its number. A track with a
+  later one broke the game's memory, and the game stood still in a menu later
+  on. The menu now has every sign the sheet has room for (60), and a track with
+  a number beyond that is listed without a sign. `forza/tests/track_signs`
+  covers it.
 - **An existing lift must be made again**: the port replaces more of the game's
   functions. `build.cmd` without `--skip-pipeline` does it, and the build stops
   with a message on an old one.

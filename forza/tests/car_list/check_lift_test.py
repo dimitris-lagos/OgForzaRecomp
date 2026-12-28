@@ -20,8 +20,8 @@ def main():
     args = ap.parse_args()
     with open(args.check, encoding="utf-8") as f:
         calls = re.findall(r"^\s+([0-9A-F]{8}) ([0-9A-F]{8}) ([0-9A-F]{8}(?:_gen)?)\b", f.read(), re.M)
-    if len(calls) != 7:
-        sys.exit("seven calls expected in %s, %d found" % (args.check, len(calls)))
+    if len(calls) != 9:
+        sys.exit("nine calls expected in %s, %d found" % (args.check, len(calls)))
     # A small tree: the files which hold the calls.
     texts = {}
     for name in sorted(os.listdir(args.gen)):
