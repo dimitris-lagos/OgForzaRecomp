@@ -2,8 +2,8 @@
 
 The port also runs on period hardware: Athlon XP / Pentium 4 HT, nForce2,
 GeForce3/4 Ti, Windows XP SP3. It is experimental. On an Athlon XP with a
-GeForce4 Ti 4200 a replay with 8 cars on Silverstone Short runs at 31 frames
-per second on average (1% low 12) with Direct3D 9, and at 18.9 with OpenGL, both
+GeForce4 Ti 4200 a replay with 8 cars on Silverstone Short runs at 29 frames
+per second on average (1% low 14) with Direct3D 9, and at 18.9 with OpenGL, both
 with the reduced settings of `run_forza_xp.cmd`. The single core is full: the
 game thread and the graphics executor take most of it. Measured runs, per
 version: [PERFORMANCE-HISTORY.md](PERFORMANCE-HISTORY.md).

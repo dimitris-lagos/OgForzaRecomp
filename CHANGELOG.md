@@ -3,6 +3,20 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.92 (29 December 2026)
+
+**Direct3D 9 (runtime forza-2026.12.29)**
+
+- **A red Ferrari is red in the race on a GeForce3/4.** It was white there, and so
+  was any car whose paint is neither black nor white. The colour of a car took
+  three passes on these cards. The first one ended below zero, where the card
+  stops at 0, and the next added the white texture without the paint. Two passes
+  do it now and neither goes below zero.
+- **The log tells how much memory the textures take**, every 10 seconds: all of
+  them, those in use, and the most that one frame drew with.
+- The speed is that of 0.17.90. The replay with 8 cars runs at 29.1 and 29.0
+  frames per second on the Athlon XP with a GeForce4 Ti 4200, against 28.8.
+
 ### 0.17.91 (28 December 2026)
 
 **Direct3D 9 (runtime forza-2026.12.28.2)**

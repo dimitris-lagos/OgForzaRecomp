@@ -135,7 +135,7 @@ build; delete it to go back to the interpreter.
 
 The same sources make a 32-bit program for Windows XP that needs SSE but no
 SSE2. The PC it was tested on is an Athlon XP: with a GeForce4
-Ti 4200 a replay with 8 cars on Silverstone Short runs at about 27 frames per
+Ti 4200 a replay with 8 cars on Silverstone Short runs at about 29 frames per
 second with Direct3D 9, with the reduced settings of `run_forza_xp.cmd`.
 
 You build it on a PC with Windows 10/11 and copy the result over.
