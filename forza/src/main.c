@@ -931,6 +931,59 @@ void car_list_stop(const char *text)
     TerminateProcess(GetCurrentProcess(), 1);
 }
 
+/* The settings window's import page: the cars and tracks of Gran Turismo 4, from
+ * the user's own disc image. The converters are Python programs that do not come
+ * with this project (FZ_GT4_CONVERTER: where gt4toforza.py is); without them and
+ * without content made before there is no page. They need trackvis.exe, which the
+ * build puts beside this program (CMakeLists.txt, FORZA_GT4_TOOLS).
+ * The game with the content has a folder and saves of its own: a profile that
+ * owns a new car never meets the plain game. 128 MB of console memory are for the
+ * long list of cars and the long tracks. */
+static void fz_import_page(void)
+{
+    static char script[MAX_PATH], arguments[MAX_PATH + 96];
+    static const char *const env[][2] = {
+        { "RECOMP_GAME_DIR", "{out}\\game" },
+        { "RECOMP_TEX_PACK", "{out}\\texpack" },
+        { "FZ_RAM_MB", "128" },
+    };
+    static const RecompLauncherImport page = {
+        .tab = "Gran Turismo 4",
+        .intro = "Bring the cars and tracks of your own Gran Turismo 4 (PlayStation 2) into Forza Motorsport. All "
+                 "of them take many hours; you can stop at any time and go on later.",
+        .file_label = "Disc image",
+        .file_hint = "The ISO file of your Gran Turismo 4 disc. It is only read.",
+        .file_filter = "Disc images (*.iso)\0*.iso\0All files (*.*)\0*.*\0",
+        .folder_label = "Texture pack",
+        .folder_hint = "Optional: the folder of a Gran Turismo 4 texture pack for PCSX2, for finer pictures.",
+        .script = script,
+        .arguments = arguments,
+        .folder_arguments = "--pack {folder}",
+        .check_arguments = "--check",
+        .stop_file = "imported\\gt4.work\\stop",
+        .out = "imported\\gt4",
+        .out_must = "game\\default.xbe",
+        .play_label = "Play with the Gran Turismo 4 content",
+        .saves = "runs\\my-saves-gt4-import",
+        .env = env,
+        .env_count = sizeof env / sizeof env[0],
+    };
+    char tool[MAX_PATH], *slash;
+
+    snprintf(arguments, sizeof arguments, "--iso {file} --game {game} --out {out}");
+    if (GetModuleFileNameA(NULL, tool, sizeof tool) && (slash = strrchr(tool, '\\')) != NULL) {
+        snprintf(slash + 1, sizeof tool - (size_t)(slash + 1 - tool), "trackvis.exe");
+        if (GetFileAttributesA(tool) != INVALID_FILE_ATTRIBUTES)
+            snprintf(arguments, sizeof arguments,
+                     "--iso {file} --game {game} --out {out} --trackvis \"%s\"", tool);
+    }
+    fz_default_path("FZ_GT4_CONVERTER", "..\\..\\scripts\\content\\gt4toforza.py");
+    snprintf(script, sizeof script, "%s", getenv("FZ_GT4_CONVERTER") ? getenv("FZ_GT4_CONVERTER") : "");
+    if (GetFileAttributesA(script) != INVALID_FILE_ATTRIBUTES
+        || GetFileAttributesA("imported\\gt4\\game\\default.xbe") != INVALID_FILE_ATTRIBUTES)
+        recomp_launcher_set_import(&page);
+}
+
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                    LPSTR lpCmdLine, int nCmdShow)
 {
@@ -1135,6 +1188,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         recomp_launcher_set_title_high("far_cars", "");
         recomp_launcher_set_title_high("proj_shadows", "");
     }
+    fz_import_page();
     if (!recomp_launcher_run("Forza Motorsport"))
         return 0;
     /* stderr has its file by now: the disk writes leave the frame's threads. */

@@ -139,6 +139,21 @@ if(TARGET SDL3::SDL3)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FORZA_PAD_DB} $<TARGET_FILE_DIR:${PROJECT_NAME}>)
 endif()
 
+# trackvis.exe beside the executable: a helper of the converters behind the
+# settings window's Gran Turismo 4 page (fz_import_page in main.c), which are not
+# part of this project; made where their folder is there.
+set(FORZA_GT4_TOOLS "${CMAKE_CURRENT_SOURCE_DIR}/../../../scripts/content" CACHE PATH
+    "Folder of the Gran Turismo 4 converters (trackvis.c)")
+if(EXISTS "${FORZA_GT4_TOOLS}/trackvis.c" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    add_executable(trackvis "${FORZA_GT4_TOOLS}/trackvis.c")
+    target_compile_definitions(trackvis PRIVATE _CRT_SECURE_NO_WARNINGS)
+    if(MSVC)
+        target_compile_options(trackvis PRIVATE /fp:fast)
+        target_link_options(trackvis PRIVATE /Brepro)
+    endif()
+    add_dependencies(${PROJECT_NAME} trackvis)
+endif()
+
 # Windows SDK libraries needed at link time
 target_link_libraries(${PROJECT_NAME} PRIVATE
     d3d11
