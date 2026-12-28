@@ -300,6 +300,10 @@ the table above:
 | as D15, sampled every 100 ms (D17) | 24.2 | 13.8 | 10.6 | 10.5 | 41.4 / 64 / 79 / 96 | - |
 | as D15, index lists kept in 16 bits up to the index buffer (D20) | 24.9 | 13.5 | 9.2 | 8.5 | 40.2 / 62 / 99 / 117 | - |
 | the same again (D21) | 24.8 | 13.3 | 8.4 | 8.4 | 40.3 / 63 / 101 / 119 | - |
+| as D20, a draw keeps what the last one set up (D22) | 25.5 | 13.4 | 9.6 | 9.5 | 39.3 / 62 / 93 / 105 | - |
+| the same, sampled every 100 ms (D23) | 25.4 | 13.5 | 10.3 | 9.7 | 39.4 / 63 / 91 / 103 | - |
+| as D22, sleeping while the card is two marks of 64,000 indices behind (D24, not kept) | 25.2 | 13.8 | 9.7 | 9.3 | 39.6 / 61 / 97 / 108 | - |
+| the same exe without the sleeping (D25) | 25.5 | 13.6 | 9.6 | 9.4 | 39.2 / 61 / 98 / 106 | - |
 
 Direct3D 9 is now the faster of the two on this PC, and the slow 30 s are gone.
 Three runs of that series do not count: D14, the replay stood still; D18 and
