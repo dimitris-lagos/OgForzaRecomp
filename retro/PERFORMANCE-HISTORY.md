@@ -277,8 +277,13 @@ branch `xp-dx9`, not in a release.
 | Run | fps mean | 1% low | 0.1% low | min | frame ms mean / p99 / p99.9 / max | cores |
 |---|---|---|---|---|---|---|
 | Direct3D 9, first build with the right picture | 6.0 | 1.4 | 0.9 | 0.9 | 166.4 / 512 / 1120 / 1120 | - |
+| Direct3D 9, targets kept when the depth surface changes | 13.2 | 3.8 | 0.9 | 0.9 | 75.8 / 181 / 263 / 1109 | - |
+| Direct3D 9, constants in runs, sleep before Present | 13.2 | 2.5 | 0.7 | 0.7 | 75.5 / 260 / 587 / 1426 | - |
+| Direct3D 9, meshes in the default pool (not kept) | 10.3 | 2.5 | 1.6 | 1.6 | 97.6 / 291 / 571 / 625 | - |
+| Direct3D 9, meshes managed again, with timers | 12.5 | 2.6 | 1.3 | 1.3 | 79.8 / 268 / 734 / 781 | - |
 | OpenGL, 177 native | 15.5 | 4.9 | 1.9 | 1.9 | 64.5 / 144 / 251 / 526 | 0.87 |
+| OpenGL, whole graphics commands (n4) | 18.0 | 7.9 | 5.0 | 4.8 | 55.5 / 93 / 160 / 210 | 0.84 |
 
-A later Direct3D 9 build shows about 9 fps in the 10 s lines, but has no clean
-race run yet. The time goes into the driver's draw calls and Present, not into
-the card.
+Direct3D 9 is still slower. For about 30 s of the course it falls to 5 to 10
+fps: texture memory runs out, thousands of vertex buffers are destroyed, and
+making new ones then takes 8 to 9 ms each. Elsewhere it reaches 14 to 18 fps.
