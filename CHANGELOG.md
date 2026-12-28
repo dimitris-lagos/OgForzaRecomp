@@ -5,6 +5,13 @@ before they were proposed upstream. Kept from the port's earlier README.
 
 ### Unreleased
 
+**Settings window**
+
+- **A page that imports the cars and tracks of your own Gran Turismo 4.** It asks
+  for the disc image and, if you like, a texture pack, and makes a copy of the
+  game with its own saves. The converters are not part of this project; the page
+  shows only when `FZ_GT4_CONVERTER` names them, or an import is there already.
+
 **Cars and the garage**
 
 - **The game takes any number of cars.** It had room for 300, and a car with a
