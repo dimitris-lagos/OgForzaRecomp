@@ -283,6 +283,11 @@ branch `xp-dx9`, not in a release.
 | Direct3D 9, meshes managed again, with timers | 12.5 | 2.6 | 1.3 | 1.3 | 79.8 / 268 / 734 / 781 | - |
 | OpenGL, 177 native | 15.5 | 4.9 | 1.9 | 1.9 | 64.5 / 144 / 251 / 526 | 0.87 |
 | OpenGL, whole graphics commands (n4) | 18.0 | 7.9 | 5.0 | 4.8 | 55.5 / 93 / 160 / 210 | 0.84 |
+| the same, normalised shorts left to the driver (n7) | 17.5 | 8.2 | 5.5 | 5.5 | 57.0 / 91 / 174 / 182 | 0.85 |
+| the same again | 17.8 | 6.7 | 3.9 | 3.6 | 56.0 / 99 / 207 / 276 | 0.84 |
+| OpenGL, shorts scaled by the vertex program (n7) | 18.1 | 8.5 | 5.8 | 5.6 | 55.2 / 95 / 157 / 177 | 0.84 |
+| the same again | 18.2 | 7.9 | 4.4 | 3.9 | 54.9 / 93 / 172 / 257 | 0.85 |
+| OpenGL, 16-bit index lists, new PGO training (n8) | 18.9 | 7.9 | 4.5 | 3.9 | 53.0 / 93 / 167 / 259 | 0.84 |
 
 In those Direct3D 9 runs about 30 s of the course fell to 5 to 10 fps:
 texture memory ran out, thousands of vertex buffers were destroyed, and making
