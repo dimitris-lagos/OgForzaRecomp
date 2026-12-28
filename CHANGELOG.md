@@ -40,8 +40,7 @@ before they were proposed upstream. Kept from the port's earlier README.
 - **The game no longer stands still for good now and then**, as once at the title
   screen. One thread woke another just as the other's wait ran out, and Windows XP
   has no condition variables: their replacement in the program could wait for ever
-  there. The runtime has its own now. The replay with 8 cars runs at 31 frames per
-  second on the Athlon XP, 28.8 with 0.17.90; most likely this is why.
+  there. The runtime has its own now.
 
 ### 0.17.90 (28 December 2026)
 

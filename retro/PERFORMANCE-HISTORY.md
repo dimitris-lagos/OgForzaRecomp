@@ -315,15 +315,21 @@ the table above:
 | as D27 again (D29) | 27.6 | 13.1 | 9.1 | 8.7 | 36.2 / 61 / 100 / 115 | - |
 | 0.17.90 as released, built by `build.cmd --xp` from a fresh checkout | 28.8 | 12.5 | 7.8 | 6.5 | 34.7 / 64 / 109 / 154 | - |
 | 0.17.91 before its last three changes (runtime cc5aebe8) | 28.5 | 12.8 | 8.5 | 6.3 | 35.1 / 63 / 96 / 159 | - |
-| 0.17.91 as released | 31.2 | 11.5 | 6.4 | 6.0 | 32.0 / 61 / 127 / 167 | - |
-| the same exe, unused textures and targets kept on the card | 31.0 | 13.3 | 8.1 | 7.5 | 32.2 / 59 / 99 / 133 | - |
-| 0.17.91 as released, again | 30.8 | 12.7 | 6.7 | 5.7 | 32.4 / 60 / 105 / 175 | - |
-| the same exe, textures and targets kept, again | 30.6 | 13.0 | 7.9 | 7.4 | 32.6 / 60 / 101 / 135 | - |
+| 0.17.91 as released (*) | 31.2 | 11.5 | 6.4 | 6.0 | 32.0 / 61 / 127 / 167 | - |
+| the same exe, unused textures and targets kept on the card (*) | 31.0 | 13.3 | 8.1 | 7.5 | 32.2 / 59 / 99 / 133 | - |
+| 0.17.91 as released, again (*) | 30.8 | 12.7 | 6.7 | 5.7 | 32.4 / 60 / 105 / 175 | - |
+| the same exe, textures and targets kept, again (*) | 30.6 | 13.0 | 7.9 | 7.4 | 32.6 / 60 / 101 / 135 | - |
+| 0.17.92, a car's paint in one product | 29.1 | 13.5 | 9.9 | 9.4 | 34.4 / 61 / 89 / 107 | - |
+| the same again | 29.0 | 14.0 | 9.5 | 7.4 | 34.5 / 60 / 79 / 135 | - |
+
+(*) The replay's menu stayed open in these four: the race is then drawn smaller,
+between black bands and without the displays. They compare with each other, not
+with the other rows. 0.17.91 as released has no run with the whole picture.
 
 Direct3D 9 is now the faster of the two on this PC, and the slow 30 s are gone.
-The step from 28.5 to 31 does not come from the textures that leave the card, as
-the runs with and without show. The likeliest cause is the runtime's new
-condition variables for Windows XP, not measured alone. With the textures kept, 4 MB were free after
+There was no step from 28.5 to 31, as this page said until 2026-12-29: the menu
+made it. With the whole picture the replay runs at 28.5 to 29.1 fps since
+0.17.90. Giving up unused textures changes no frame rate. With the textures kept, 4 MB were free after
 two minutes (card and AGP together), with them given up 32 MB.
 Three runs of that series do not count: D14, the replay stood still; D18 and
 D19, two jobs ran on the PC at once.
