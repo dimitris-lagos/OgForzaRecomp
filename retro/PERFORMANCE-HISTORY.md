@@ -314,7 +314,16 @@ the table above:
 | the same exe with that off (D28) | 25.3 | 13.6 | 9.0 | 9.0 | 39.6 / 62 / 106 / 111 | - |
 | as D27 again (D29) | 27.6 | 13.1 | 9.1 | 8.7 | 36.2 / 61 / 100 / 115 | - |
 | 0.17.90 as released, built by `build.cmd --xp` from a fresh checkout | 28.8 | 12.5 | 7.8 | 6.5 | 34.7 / 64 / 109 / 154 | - |
+| 0.17.91 before its last three changes (runtime cc5aebe8) | 28.5 | 12.8 | 8.5 | 6.3 | 35.1 / 63 / 96 / 159 | - |
+| 0.17.91 as released | 31.2 | 11.5 | 6.4 | 6.0 | 32.0 / 61 / 127 / 167 | - |
+| the same exe, unused textures and targets kept on the card | 31.0 | 13.3 | 8.1 | 7.5 | 32.2 / 59 / 99 / 133 | - |
+| 0.17.91 as released, again | 30.8 | 12.7 | 6.7 | 5.7 | 32.4 / 60 / 105 / 175 | - |
+| the same exe, textures and targets kept, again | 30.6 | 13.0 | 7.9 | 7.4 | 32.6 / 60 / 101 / 135 | - |
 
 Direct3D 9 is now the faster of the two on this PC, and the slow 30 s are gone.
+The step from 28.5 to 31 does not come from the textures that leave the card, as
+the runs with and without show. The likeliest cause is the runtime's new
+condition variables for Windows XP, not measured alone. With the textures kept, 4 MB were free after
+two minutes (card and AGP together), with them given up 32 MB.
 Three runs of that series do not count: D14, the replay stood still; D18 and
 D19, two jobs ran on the PC at once.

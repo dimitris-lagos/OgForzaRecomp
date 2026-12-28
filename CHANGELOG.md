@@ -3,6 +3,46 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.91 (28 December 2026)
+
+**Direct3D 9 (runtime forza-2026.12.28.2)**
+
+- **The two movies at the start play.** The screen was black: Direct3D 9 did not
+  draw the video overlay. The card converts and scales the picture; a card that
+  cannot leaves it to the processor.
+- **A card with little memory keeps the whole picture at high resolutions.** At
+  1280x1024 in 16:9 the pictures the game draws into need 40 to 48 MB. What did
+  not fit was left out without a word, such as the reflections on the cars. Now
+  unused pictures make room, and what still does not fit is drawn at the
+  console's resolution. The log names each case.
+- **1280x1024 is faster on a card with 64 MB.** The pictures drawn with one depth
+  buffer on the console now share one here too, and pictures of the menus leave
+  the card when a race needs the room: 28 MB in all instead of 41. The start of a
+  race with 8 cars on a GeForce4 Ti 4200 runs at 12.2 frames per second instead
+  of 8.9.
+- **Textures nobody draws with any more leave the card.** The runtime kept every
+  texture it had ever made: the pictures of the menus and each stretch of track
+  already driven. After 150 s of a race that was 64 MB, 11 of them in use, on a
+  card with 64. With less than 32 MB free it now gives up what was not drawn with
+  for 300 frames, two at most in a frame. Car paints stay ten times as long, since
+  the processor has to decode them again.
+- **The car choice has its backdrop.** It was black behind the car. The game clears
+  only the alpha of the picture there, and Direct3D 9 cleared the colours with it.
+- **The reflection under the car has the colour of its paint.** Its combiners need
+  more than one pass on a GeForce3/4, which was not allowed while a draw writes the
+  stencil. It is allowed now where the stencil test always passes.
+
+**Windows XP**
+
+- **Quit Game closes the game from a race.** Pressing A did nothing: the check of
+  the game's own state did not know where this program keeps small blocks of
+  memory. `forza/tests/quit_menu` covers it.
+- **The game no longer stands still for good now and then**, as once at the title
+  screen. One thread woke another just as the other's wait ran out, and Windows XP
+  has no condition variables: their replacement in the program could wait for ever
+  there. The runtime has its own now. The replay with 8 cars runs at 31 frames per
+  second on the Athlon XP, 28.8 with 0.17.90; most likely this is why.
+
 ### 0.17.90 (28 December 2026)
 
 **Clean runs (runtime forza-2026.12.28.1)**
