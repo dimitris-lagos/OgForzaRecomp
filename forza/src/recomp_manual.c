@@ -57,6 +57,7 @@ extern volatile uint64_t g_icall_count;
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 #include "quit_menu.h"
 #include "replay_capture.h"   /* FZ_REPLAY_CAPTURE */
+#include "nv2a_index_lists.h"
 
 extern void xbox_async_io_dump_recent(const char *why);   /* kernel.h */
 
@@ -4765,7 +4766,8 @@ void sub_002F881D(void)
 /* D3DDevice_DrawIndexedVertices (stdcall: primitive, index count, indices).
  * The commands are the library's own, in packets of the same sizes; the index
  * copy is one memcpy a packet in place of its MMX streaming loop, which the
- * lifted code carries out through eight registers in memory. */
+ * lifted code carries out through eight registers in memory. Indices drawn
+ * before and not written since go as one word (nv2a_index_lists.h). */
 extern void sub_003BD810(void);           /* BeginStateBig(dwords) -> put */
 extern void sub_003BD490(void);
 extern void sub_003C44A0(void);           /* CDevice::SetStateVB(this, base) */
@@ -4781,7 +4783,7 @@ static uint32_t fz_begin_state(uint32_t dwords)
 extern void sub_003BAA40_gen(void);
 void sub_003BAA40(void)
 {
-    uint32_t prim, count, data, dev, put, align, dwords, flags;
+    uint32_t prim, count, data, dev, put, align, dwords, flags, list;
 
     if (!FZ_HOT()) {
         sub_003BAA40_gen();
@@ -4800,6 +4802,13 @@ void sub_003BAA40(void)
     MEM32(put) = 0x417FCu;                /* SET_BEGIN_END */
     MEM32(put + 4) = prim;
     put += 8;
+    list = nv2a_index_list_ask(data, count);
+    if (list) {
+        MEM32(put) = 0x40000u | NV2A_INDEX_LIST_METHOD;
+        MEM32(put + 4) = list;
+        put += 8;
+        goto end;
+    }
     align = ((0u - put) >> 2) & 7u;       /* dwords to a 32-byte line */
     if (count >= 2u * align + 0x3Eu) {
         if (align) {
@@ -4832,6 +4841,7 @@ void sub_003BAA40(void)
         MEM32(put + 4) = MEM16(data);
         put += 8;
     }
+end:
     MEM32(put) = 0x417FCu;
     MEM32(put + 4) = 0u;
     flags = MEM32(dev + 8);
