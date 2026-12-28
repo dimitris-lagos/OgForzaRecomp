@@ -3,7 +3,8 @@
 A PC port of the original Xbox **Forza Motorsport** (2005), built with
 [xboxrecomp](https://github.com/sp00nznet/xboxrecomp), a static recompiler for
 Xbox executables. The game's code is translated to C and compiled for
-Windows 10/11 (64-bit, Direct3D 11) from **your own copy of the game**.
+Windows 10/11 (64-bit, Direct3D 11) from **your own copy of the game**. There is
+also a 32-bit build for old PCs with Windows XP (section 6).
 
 This repository holds no game files, no generated code and no keys. You
 provide the game; `build.cmd` does the rest.
@@ -51,6 +52,7 @@ If a step fails, it says which one and where its log is
 | `--skip-pipeline` | rebuild without translating the code again |
 | `--any-xbe` | build from a different `default.xbe` (it will almost certainly not run) |
 | `--gp-recording <file>` | less CPU for the audio effects (section 5) |
+| `--xp` | the 32-bit program for Windows XP instead (section 6) |
 
 ## 3. Play
 
@@ -62,7 +64,8 @@ Run `out\forza_recomp.exe`. A settings window opens first:
 - **Graphics**: resolution (up to 4K), anti-aliasing, vsync, frame rate. The
   graphics API list holds the ones your build has. Direct3D 11 is the default
   and the fastest. Vulkan (experimental) needs a Vulkan 1.3 driver, and its
-  first race stutters while the driver compiles the shaders. The rows below the
+  first race stutters while the driver compiles the shaders. Direct3D 9 is for
+  slow PCs, and the "Low PC" preset picks it. OpenGL is experimental. The rows below the
   list are the ones the chosen API acts on: edge smoothing (FXAA, SMAA) comes
   with Vulkan, texture packs with Direct3D 11.
 - **Audio**: the sound engine comes first, either the Xbox's own sound chip
@@ -128,13 +131,55 @@ is the same. It is the game's code, so you make it from your own copy:
 The result (`forza\src\gp\gp_effects.c`, not in git) is used by every later
 build; delete it to go back to the interpreter.
 
+## 6. Windows XP (old PCs)
+
+The same sources make a 32-bit program for Windows XP that needs SSE but no
+SSE2. The PC it was tested on is an Athlon XP: with a GeForce4
+Ti 4200 a replay with 8 cars on Silverstone Short runs at about 27 frames per
+second with Direct3D 9, with the reduced settings of `run_forza_xp.cmd`.
+
+You build it on a PC with Windows 10/11 and copy the result over.
+
+1. In the Visual Studio Installer (2019 or 2022), tab "Individual components",
+   add both of these:
+   - **MSVC v142 - VS 2019 C++ x64/x86 build tools (v14.29-16.11)**
+   - **Windows 10 SDK (10.0.19041.0)**
+2. Build:
+   ```
+   git clone --recurse-submodules https://github.com/dimitris-lagos/OgForzaRecomp.git
+   cd OgForzaRecomp
+   .\build.cmd ..\ForzaMotorsport --xp
+   ```
+   It takes the steps of section 2, in `work\xp\`, and puts
+   `forza_recomp.exe` and `run_forza_xp.cmd` in `out-xp\`. Keep `--jobs` at 4 or
+   lower: the compiler needs a lot of memory here.
+3. Copy the two files to a folder on the XP PC, and the game's folder to
+   `input\game` below it, so that `input\game\default.xbe` is there.
+4. Prepare the XP PC once, as [retro/README.md](retro/README.md) says (boot
+   entry with `/3GB`, DirectX runtime, driver). Then start `run_forza_xp.cmd`.
+
+**The same program as ours, byte for byte.** With the same `default.xbe`, the
+compiler and SDK above and a released version of this repository, the build gives
+exactly the `forza_recomp.exe` we run ourselves. The script checks the compiler
+and the libraries before it starts, and at the end compares the program with the
+SHA-256 in [retro/xp-build.sha256](retro/xp-build.sha256) and says whether they
+are identical. If yours differ (Visual Studio has several updates of the same
+version number), it names the files and builds anyway. The program works the
+same.
+
+The compiler arranges the program by a profile: how often each function ran in a
+race. The script downloads ours from this repository's releases and checks it.
+It holds names and counts, none of the game's code. `--profile none` builds
+without it (slower), and `--profile train` makes a program that records a new one.
+
 ## Layout
 
 | Path | What |
 |---|---|
 | `xboxrecomp/` | submodule: the [xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp) this port builds on (runtime, recompiler, tools), pinned to a tagged commit |
 | `forza/` | the game project: `src/main.c`, `src/recomp_manual.c` (hand-written functions), `seed_functions.json`, `mmio_functions.json`, `CMakeLists.txt`, `build.py`, `tools/gp_replay` (audio effects, section 5) |
-| `retro/` | scripts and notes for old PCs (Windows XP, 32-bit) |
+| `forza/src/native/` | functions written by hand for the 32-bit build |
+| `retro/` | scripts and notes for old PCs (Windows XP, 32-bit, section 6) |
 | `CHANGELOG.md` | runtime changes made for this port |
 
 Runtime changes go to the fork first and, where they help other titles,
@@ -149,4 +194,4 @@ the LGPL.
 Forza Motorsport is a trademark of Microsoft; this project is not affiliated
 with it. The repository holds none of the game's files and no code generated
 from them. Some of the game's functions are replaced by versions written by
-hand (`forza/src/recomp_manual.c`).
+hand (`forza/src/recomp_manual.c`, `forza/src/native/`).

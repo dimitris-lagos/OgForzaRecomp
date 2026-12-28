@@ -18,8 +18,23 @@ before they were proposed upstream. Kept from the port's earlier README.
   the line's class with a wrong address, so the translated function ran every
   time. The result is the same. `forza/tests/hot_equiv` covers it.
 
+**Windows XP**
+
+- **`build.cmd <game folder> --xp` makes the 32-bit program for Windows XP**, byte
+  for byte the one we run (README, section 6).
+- **Direct3D 9 runs about 45% faster than OpenGL on an Athlon XP with a GeForce4
+  Ti 4200**: 27.5 frames per second against 18.9 in a replay with 8 cars. It owns
+  the full screen, keeps meshes in shared buffers and sends index lists that do
+  not change once.
+- **Functions of the race written by hand for old processors**
+  (`forza/src/native`): tyres, drivetrain, car body, opponents, render states,
+  music. `forza/tests/tree_replay` compares each with the translated function on
+  recorded or synthetic calls.
+
 **Settings window**
 
+- **Direct3D 9 is named for slow PCs and OpenGL is experimental.** The "Low PC"
+  preset picks Direct3D 9.
 - **A page that imports the cars and tracks of your own Gran Turismo 4.** It asks
   for the disc image and, if you like, a texture pack, and makes a copy of the
   game with its own saves. The converters are not part of this project; the page

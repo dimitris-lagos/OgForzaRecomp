@@ -1,11 +1,12 @@
 # Old PCs: Windows XP, 32-bit
 
 The port also runs on period hardware: Athlon XP / Pentium 4 HT, nForce2,
-GeForce3/4 Ti (OpenGL), Sound Blaster Live!/Audigy with OpenAL, Windows XP SP3.
-It is experimental: about 10 fps in a race with 8 cars (15-20 with fewer cars
-or lighter tracks) on an Athlon XP + GeForce4 Ti 4200,
-with sound on the card. The single core is full: the game thread and the graphics executor
-take most of it. Measured runs, per version: [PERFORMANCE-HISTORY.md](PERFORMANCE-HISTORY.md).
+GeForce3/4 Ti, Windows XP SP3. It is experimental. On an Athlon XP with a
+GeForce4 Ti 4200 a replay with 8 cars on Silverstone Short runs at 27.5 frames
+per second on average (1% low 13) with Direct3D 9, and at 18.9 with OpenGL, both
+with the reduced settings of `run_forza_xp.cmd`. The single core is full: the
+game thread and the graphics executor take most of it. Measured runs, per
+version: [PERFORMANCE-HISTORY.md](PERFORMANCE-HISTORY.md).
 
 ## Scripts
 
@@ -19,23 +20,32 @@ take most of it. Measured runs, per version: [PERFORMANCE-HISTORY.md](PERFORMANC
 | `xpshare.py` | copy files to and from an XP share (SMB1) |
 | `xpvm.ps1`, `xpvm_qmp.py`, `make_iso.py` | XP in QEMU, for testing without the hardware |
 
-## Building the XP exe (by hand for now)
+## Building the XP exe
 
-Needs Visual Studio 2019 (v142 toolset) and `YY_Thunks_for_WinXP.obj` from
-[YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) v1.2.3 (MIT).
+`.\build.cmd <game folder> --xp` in the root of the repository; see its
+[README](../README.md), section 6. `xp-build.sha256` holds the SHA-256 of the
+program of the last release, which that command reproduces byte for byte.
 
-1. Generated code for 32-bit: the pipeline as in `forza/build.py`, with
-   `--mmio-functions forza/mmio_functions_addrmask.json` instead of
-   `mmio_functions.json`.
-2. Configure (32-bit, folded addresses, SSE without SSE2, XP):
-   ```
-   cmake -S forza -B <build> -G "Visual Studio 16 2019" -A Win32
-         -DXBOXRECOMP_DIR=xboxrecomp -DRECOMP_GEN_DIR=<gen>
-         -DXBOXRECOMP_ADDR_MASK=ON -DXBOXRECOMP_X86_ARCH=SSE
-         -DXBOXRECOMP_XP_TARGET=ON -DXBOXRECOMP_XP_THUNKS_OBJ=<YY_Thunks_for_WinXP.obj>
-         -DXBOXRECOMP_BUILD_TESTS=OFF -DFORZA_LTCG=OFF
-   cmake --build <build> --config Release --target forza_recomp -- /m:4
-   ```
-3. On the XP PC: `forza_recomp.exe`, the game's files and `run_forza_xp.cmd`.
-   Before the first run: boot with `/3GB /USERVA=3030`, install the DirectX
-   June 2010 runtime (xinput1_3), OpenAL 2.0.7 and the GPU's driver.
+What it does beyond the 64-bit build:
+
+- lifts with `forza/mmio_functions_addrmask.json`, then moves the title's
+  floating point into host registers and drops dead ones (`tools.recomp.host_sse`,
+  `x87_locals`, `sse_forms`, `reg_liveness` of the runtime);
+- compiles for SSE without SSE2, with the title's addresses folded into 32 bits;
+- links `YY_Thunks_for_WinXP.obj` of
+  [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) v1.2.3 (MIT, downloaded
+  and checked), which supplies what Windows XP lacks;
+- uses the functions of `forza/src/native/`, written by hand for this processor;
+- lays the program out by the profile of a race.
+
+## Preparing the XP PC (once)
+
+1. Boot with `/3GB /USERVA=3030`: `add_3gb_boot_entry.cmd`.
+2. Install the DirectX June 2010 runtime (xinput1_3) and the graphics card's
+   driver; OpenAL 2.0.7 only for the audio mode `card`.
+3. Put `forza_recomp.exe` and `run_forza_xp.cmd` in one folder, and the game's
+   files in `input\game` below it. For saves of your own console, its key file
+   goes to `keys\console-keys.txt`.
+
+`run_forza_xp.cmd` starts with Direct3D 9 in full screen. `run_forza_xp.cmd gl`
+takes OpenGL in a window, which is experimental.
