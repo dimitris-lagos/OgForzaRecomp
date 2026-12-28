@@ -6,7 +6,7 @@
  * directly and the compiler puts them inline, with no guest stack, no register
  * globals and no x87 values in memory around the call.
  *
- * How the arithmetic is written (see context/xp-rewrite/athlon-xp-techniques.md):
+ * How the arithmetic is written, for the Athlon XP and MSVC 14.29:
  *   - an SSE operation of the title is the same scalar intrinsic. Its first
  *     operand is loaded with NM_L (movlps) or comes from a register, its
  *     second is a memory operand (NM_M): MSVC 14.29 with /arch:SSE turns
@@ -264,7 +264,7 @@ static __forceinline double Float_RangeMap(double x, double a, double b, double 
  * bits it is exact for two floats, and a float product (mulss, then
  * cvttss2si) rounds it first and can land on the next integer. So this stays
  * on the x87. With the guest at 24 bits the short form would be right
- * (athlon-xp-techniques.md, section 11). */
+ * (at 24 bits both forms round once). */
 static __forceinline uint32_t nm_ftol_product(const float *a, const float *b)
 {
     return (uint32_t)recomp_leaf_002F8078(RECOMP_FP_PC((double)*a * *b));

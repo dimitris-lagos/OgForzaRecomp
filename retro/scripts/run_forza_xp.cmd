@@ -116,8 +116,8 @@ set "RECOMP_NV2A_GL_SHOTS=%HERE%\runs\shots"
 if "%FZ_BENCH%"=="1" set "RECOMP_NV2A_GL_SHOTS="
 set "RECOMP_NV2A_GL_SHOT_SECS=90"
 set "RECOMP_NV2A_GL_CHECK="
-rem Each key press the window gets (the first 40) and each press the game sees.
-set "RECOMP_KEY_TRACE=1"
+rem 1: log the first 40 key presses the window gets and each press the game sees. Off: no key is logged.
+set "RECOMP_KEY_TRACE="
 rem Time of every frame, for scripts/perf/frame_stats.py.
 set "RECOMP_FRAME_TIMES=%HERE%\runs\frame_times.txt"
 rem Start each run with an empty shots folder (names repeat between runs).

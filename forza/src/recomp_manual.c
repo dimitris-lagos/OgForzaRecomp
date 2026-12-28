@@ -6139,7 +6139,7 @@ void sub_00168A30(void)
         MEM32(row + i) = 0;
 }
 /* BEGIN agent-managed:native-entries */
-/* Written by scripts/xp/build/native_entries.py from src/native. */
+/* Generated from the entry points in src/native. */
 extern void sub_00019F60(void);
 extern void sub_0003A320(void);
 extern void sub_0003FF60(void);
