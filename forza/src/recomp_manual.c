@@ -133,6 +133,7 @@ static void fz_dump_compressed_input(uint32_t self)
  * CompressedFileInput the object is in ebp after a failed inflate
  * (0x0028352C) and in esi after a failed read or wait (0x00283255,
  * 0x0028330C); the asynchronous reads before it come from the runtime. */
+extern void xbox_cache_doubt(void);     /* src/kernel/cache_keep.c */
 void sub_0025D620_enter(void)
 {
     uint32_t path = MEM32(g_esp + 4);
@@ -155,6 +156,7 @@ void sub_0025D620_enter(void)
         fz_dump_compressed_input(g_esi);
     fflush(stderr);
     xbox_async_io_dump_recent("DirtyDisc_Fatal");
+    xbox_cache_doubt();                 /* the bad data may be the cache drive's copy */
 }
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -3330,6 +3332,35 @@ static void fz_replay_load(void)
 
 extern void sub_0047E7E0_gen(void);
 extern int xbox_InputLatchRead(void *gamepad);     /* src/input/input_latch.h */
+
+/* A held button counts again when the time since the last press (the timer at
+ * 0x591D10) has passed the menu's repeat time. The timer is real time, so a
+ * frame that hung for 300 ms with a button down gave a second press nobody
+ * made. The repeat sees no more than FZ_REPEAT_GAP_MS of such a gap: the rest
+ * is put onto the timer's start. FZ_REPEAT_REALTIME=1: as the title has it. */
+#define FZ_PRESS_TIMER   0x00591D10u
+#define FZ_REPEAT_GAP_MS 70.0
+#define FZ_TICKS_PER_MS  733000.0       /* Time_MeasuredStep's 1.364256e-9 s a tick */
+static void fz_repeat_gap(void)
+{
+    static double last;
+    static int realtime = -1;
+    double now = fz_host_ms(), gap = now - last;
+    if (realtime < 0) {
+        const char *v = getenv("FZ_REPEAT_REALTIME");
+        realtime = v && *v == '1';
+    }
+    if (last != 0.0 && gap > FZ_REPEAT_GAP_MS && !realtime) {
+        uint64_t start = MEM32(FZ_PRESS_TIMER) | (uint64_t)MEM32(FZ_PRESS_TIMER + 4) << 32;
+        uint64_t tsc = xbox_ReadTimeStampCounter();
+        start += (uint64_t)((gap - FZ_REPEAT_GAP_MS) * FZ_TICKS_PER_MS);
+        if (start > tsc)                /* restarted inside the gap */
+            start = tsc;
+        MEM32(FZ_PRESS_TIMER) = (uint32_t)start;
+        MEM32(FZ_PRESS_TIMER + 4) = (uint32_t)(start >> 32);
+    }
+    last = now;
+}
 void sub_0047E7E0(void)
 {
     uint32_t h = MEM32(g_esp + 4), st = MEM32(g_esp + 8);
@@ -3351,6 +3382,7 @@ void sub_0047E7E0(void)
     if (h != fz_pad_handle)
         return;
     fz_pad_reads++;
+    fz_repeat_gap();
     {
         /* At 12 frames a second a short press fell between two of these reads
          * and one the USB reports brought late lasted into the menus' repeat:
@@ -3441,6 +3473,8 @@ extern void sub_0001A650_gen(void);
 void sub_0001A650(void)
 {
     int frame = MEM32(g_esp) == 0x00092D4Fu;
+    if (g_ecx == FZ_PRESS_TIMER)        /* a frame that hung after its pad read */
+        fz_repeat_gap();
     sub_0001A650_gen();
     if (!frame)
         return;
