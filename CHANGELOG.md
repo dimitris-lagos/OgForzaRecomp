@@ -5,6 +5,19 @@ before they were proposed upstream. Kept from the port's earlier README.
 
 ### Unreleased
 
+**Clean runs (runtime forza-2026.12.28.1)**
+
+- **With the logs off, nothing is measured for them.** The frame rate and the
+  draws in the title bar, the clocks around each OpenGL call and the time of
+  the pushbuffer thread were taken whether or not anything read them. They now
+  follow "Graphics log lines" on the Diagnostics page. With it off the title bar is the
+  game's name alone.
+- **The Windows XP build never shows them in the title bar**, whatever the logs
+  say.
+- **The direction of the racing line is computed by the C version.** It compared
+  the line's class with a wrong address, so the translated function ran every
+  time. The result is the same. `forza/tests/hot_equiv` covers it.
+
 **Settings window**
 
 - **A page that imports the cars and tracks of your own Gran Turismo 4.** It asks

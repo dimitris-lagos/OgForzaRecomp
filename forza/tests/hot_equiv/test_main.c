@@ -268,7 +268,7 @@ static void new_line(void)
     MEM32(RACE + 0x98) = ring;
     MEM32(RACE + 0xBC) = rnd() % 8 ? ring : rnd() % (ring + 1);
     MEM32(RACE + 0xC0) = rnd() % 8 ? ring / 11 : rnd() % ring;
-    MEM32(LINE) = 0x4C8D60;
+    MEM32(LINE) = 0x4C8D58;
     MEM32(LINE + 4) = lap;
     MEM32(LINE + 8) = RACE;
     for (i = 0; i < 6; i++) {
@@ -713,8 +713,8 @@ int main(int argc, char **argv)
     MEMF(0x4CEAC0) = -9.999999747378752e-06f; MEMF(0x48BCF8) = 9.999999747378752e-06f; MEMF(0x4CEAD0) = 9.999999439624929e-11f;
     MEM32(0x56F694) = MEM32(0x5E4EE0) = DATA + 0x3F000;
     MEM32(DATA + 0x3F000 + 0x34) = PRINT_VA;
-    MEM32(0x4C8D60 + 8) = 0x243F70;
-    MEM32(0x4C8D60 + 0x10) = 0x53580;
+    MEM32(0x4C8D58 + 8) = 0x243F70;
+    MEM32(0x4C8D58 + 0x10) = 0x53580;
     tyres(cases);
     line(cases);
     speeds(cases);
