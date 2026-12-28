@@ -68,6 +68,7 @@ set(GAME_SOURCES
     src/dsound_hle.c        # FZ_DSOUND: DirectSound in software
     src/car_list.c          # more than 300 cars (FZ_CAR_LIST)
     src/replay_capture.c    # captures for tests/tree_replay (FZ_REPLAY_CAPTURE)
+    src/guest_range.c       # is an address guest memory?
     src/quit_menu.c         # "Quit Game" in the title's menus (FZ_QUIT_MENU)
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c

@@ -31,6 +31,7 @@
 
 #include "recomp_types.h"
 #include "recomp_manual_memory.h"
+#include "guest_range.h"
 #include "recomp_log.h"
 #include "quit_menu.h"
 

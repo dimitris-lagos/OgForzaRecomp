@@ -54,6 +54,7 @@ extern volatile uint64_t g_icall_count;
  * and is gone. */
 #include "recomp_types.h"
 #include "recomp_manual_memory.h"
+#include "guest_range.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 #include "car_list.h"
 #include "quit_menu.h"
@@ -117,7 +118,7 @@ static void fz_dump_compressed_input(uint32_t self)
 
     cur = MEM32(self + 0x18);
     valid = MEM32(self + 0x20);
-    if (!fz_guest_range_ok(cur, valid) || valid > 0x100000u)
+    if (valid > 0x100000u || !fz_guest_range_ok(cur, valid))
         return;
     fprintf(stderr, "[FORZA]   buffer 0x%08X: %u bytes valid, next_in at +0x%X, hash=%08X; per 0x800:",
             cur, valid, MEM32(self + 0x2C) - cur, fz_guest_hash(cur, valid));

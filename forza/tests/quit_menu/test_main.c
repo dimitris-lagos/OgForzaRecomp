@@ -10,6 +10,9 @@
  * caller's stack.
  *
  *     quit_menu_test [off]     exit 0: all passed. "off" expects FZ_QUIT_MENU=0 */
+#ifdef RECOMP_ADDR_MASK
+#include <windows.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -694,6 +697,25 @@ static void yes_with_a_stack_that_makes_no_sense_does_not_end_the_game(void)
     title_carries_out(0x51);
     CHECK(!strcmp(happened, "s") && logged("no state stack"));
 }
+#ifdef RECOMP_ADDR_MASK
+#define MIRROR 0x24710000u                   /* the title reads it at 0x04710000 */
+static void a_state_in_a_mirror_of_ram_is_guest_memory(void)
+{
+    given_question_answered(0);
+    memset((void *)XBOX_PTR(MIRROR), 0, 0x1000);
+    MEM32(MIRROR) = VT_OTHER;
+    MEM32(PAUSE + 0x10) = MIRROR;
+    title_carries_out(0x51);
+    CHECK(!strcmp(happened, "fs") && logged("[QUIT] race\n"));
+}
+static void a_state_that_runs_out_of_mapped_memory_does_not_end_the_game(void)
+{
+    given_question_answered(0);
+    MEM32(PAUSE + 0x10) = MIRROR + 0x10000u - 0x10u;    /* its last bytes are not there */
+    title_carries_out(0x51);
+    CHECK(!strcmp(happened, "s") && logged("a state outside guest memory"));
+}
+#endif
 static void the_walk_takes_64_states_and_no_more(void)
 {
     int n;
@@ -1116,6 +1138,10 @@ static const Test tests_on[] = {
     T(yes_with_an_open_save_stream_does_not_end_the_game),
     T(yes_while_the_title_shuts_down_does_not_end_the_game),
     T(yes_with_a_stack_that_makes_no_sense_does_not_end_the_game),
+#ifdef RECOMP_ADDR_MASK
+    T(a_state_in_a_mirror_of_ram_is_guest_memory),
+    T(a_state_that_runs_out_of_mapped_memory_does_not_end_the_game),
+#endif
     T(the_walk_takes_64_states_and_no_more), T(start_in_the_six_menus_asks),
     T(start_in_other_menus_is_the_titles),
     T(yes_in_the_front_end_ends_the_game), T(back_and_b_return_to_the_menu),
@@ -1144,9 +1170,17 @@ int main(int argc, char **argv)
 
     if (off)
         log_name = "quit_menu_test_off.log";
+#ifdef RECOMP_ADDR_MASK
+    log_name = "quit_menu_test_folded.log";
+    guest = VirtualAlloc(NULL, 0x10000000u, MEM_RESERVE, PAGE_NOACCESS);
+    if (!guest || !VirtualAlloc(guest, GUEST_SIZE, MEM_COMMIT, PAGE_READWRITE)
+        || !VirtualAlloc(guest + (MIRROR & 0x0FFFFFFFu), 0x10000, MEM_COMMIT, PAGE_READWRITE))
+        return 2;
+#else
     guest = malloc(GUEST_SIZE);
     if (!guest)
         return 2;
+#endif
     g_xbox_mem_offset = (ptrdiff_t)guest;
     for (i = 0; i < n; i++) {
         int before = failures;
