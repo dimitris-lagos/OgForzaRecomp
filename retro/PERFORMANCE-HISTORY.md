@@ -252,12 +252,21 @@ the lifted code). Same replay and window as above, two runs each:
 | 125 native, run 2 | 15.2 | 5.6 | 2.0 | 2.0 | 65.6 / 116 / 269 / 510 | 0.88 |
 | 177 native, run 1 | 15.6 | 5.6 | 1.8 | 1.8 | 64.2 / 119 / 214 / 548 | 0.88 |
 | 177 native, run 2 | 15.8 | 5.8 | 1.9 | 1.9 | 63.5 / 107 / 262 / 536 | 0.88 |
+| 177 native, graphics commands read whole, run 1 | 18.0 | 7.9 | 5.0 | 4.8 | 55.5 / 93 / 160 / 210 | 0.84 |
+| 177 native, graphics commands read whole, run 2 | 17.8 | 7.6 | 5.0 | 4.9 | 56.1 / 102 / 168 / 206 | 0.86 |
 
 The first step gives about 30% over the builds with 11.6-11.8 fps, the second
 about 3.5% more. CPU per frame after it: game thread 20.5 ms, graphics thread
 28 ms, mixer 5.7 ms. The
-graphics thread is now the larger part. No underrun in the race, no dirty-disc
-error. One more run does not count: the replay stood still after its restart,
+graphics thread is then the larger part. No underrun in the race, no dirty-disc
+error.
+
+Reading whole graphics commands gives about 14% more: graphics thread 22.6 ms
+a frame, game thread 19.1 ms. Many meshes in a few large OpenGL buffers were
+tried with it and are off on such cards: the draw calls took 71 ms a frame in
+place of 28 to 32.
+
+One more run does not count: the replay stood still after its restart,
 which also happened once with the build before the native code.
 
 ## Direct3D 9 against OpenGL, 2026-12-28
