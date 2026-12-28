@@ -313,6 +313,7 @@ the table above:
 | as D22, index lists that do not change sent once (D27) | 27.5 | 12.7 | 9.3 | 9.1 | 36.4 / 61 / 99 / 110 | - |
 | the same exe with that off (D28) | 25.3 | 13.6 | 9.0 | 9.0 | 39.6 / 62 / 106 / 111 | - |
 | as D27 again (D29) | 27.6 | 13.1 | 9.1 | 8.7 | 36.2 / 61 / 100 / 115 | - |
+| 0.17.90 as released, built by `build.cmd --xp` from a fresh checkout | 28.8 | 12.5 | 7.8 | 6.5 | 34.7 / 64 / 109 / 154 | - |
 
 Direct3D 9 is now the faster of the two on this PC, and the slow 30 s are gone.
 Three runs of that series do not count: D14, the replay stood still; D18 and

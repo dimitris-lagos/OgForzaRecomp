@@ -88,8 +88,8 @@ YY_SHA256 = "4dc68ec8784e0afed7284e4393aec672873608161c3a5ae52faf618875d95b81"
 YY_OBJ = "objs/x86/YY_Thunks_for_WinXP.obj"
 # How often each function and branch ran in a race: the linker lays the
 # program out by it. Counts and names, no code.
-PROFILE_URL = ""
-PROFILE_SHA256 = ""
+PROFILE_URL = "https://github.com/dimitris-lagos/OgForzaRecomp/releases/download/v0.17.90/forza-xp.pgd.zip"
+PROFILE_SHA256 = "ace93d6b2513167ec8b1facce84e418b41f19ce53c06901eb97981fabef0cdfd"
 
 VS_GENERATORS = {16: "Visual Studio 16 2019", 17: "Visual Studio 17 2022"}
 

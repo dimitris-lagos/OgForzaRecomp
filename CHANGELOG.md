@@ -3,7 +3,7 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
-### Unreleased
+### 0.17.90 (28 December 2026)
 
 **Clean runs (runtime forza-2026.12.28.1)**
 
@@ -27,8 +27,8 @@ before they were proposed upstream. Kept from the port's earlier README.
   the full screen, keeps meshes in shared buffers and sends index lists that do
   not change once.
 - **Functions of the race written by hand for old processors**
-  (`forza/src/native`): tyres, drivetrain, car body, opponents, render states,
-  music. `forza/tests/tree_replay` compares each with the translated function on
+  (`forza/src/native`): tyres, drivetrain, car body, opponents and render states.
+  `forza/tests/tree_replay` compares each with the translated function on
   recorded or synthetic calls.
 
 **Settings window**
