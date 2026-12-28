@@ -304,6 +304,7 @@ the table above:
 | the same, sampled every 100 ms (D23) | 25.4 | 13.5 | 10.3 | 9.7 | 39.4 / 63 / 91 / 103 | - |
 | as D22, sleeping while the card is two marks of 64,000 indices behind (D24, not kept) | 25.2 | 13.8 | 9.7 | 9.3 | 39.6 / 61 / 97 / 108 | - |
 | the same exe without the sleeping (D25) | 25.5 | 13.6 | 9.6 | 9.4 | 39.2 / 61 / 98 / 106 | - |
+| as D22 with clocks around the driver calls (D26, only the last 80 s: the 110 s hold the loading) | 25.9 | - | - | - | - / 61 / - / 101 | - |
 
 Direct3D 9 is now the faster of the two on this PC, and the slow 30 s are gone.
 Three runs of that series do not count: D14, the replay stood still; D18 and
