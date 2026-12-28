@@ -259,3 +259,17 @@ about 3.5% more. CPU per frame after it: game thread 20.5 ms, graphics thread
 graphics thread is now the larger part. No underrun in the race, no dirty-disc
 error. One more run does not count: the replay stood still after its restart,
 which also happened once with the build before the native code.
+
+## Direct3D 9 against OpenGL, 2026-12-28
+
+Same replay (Silverstone Short, 8 cars, chase camera). Direct3D 9 from the
+branch `xp-dx9`, not in a release.
+
+| Run | fps mean | 1% low | 0.1% low | min | frame ms mean / p99 / p99.9 / max | cores |
+|---|---|---|---|---|---|---|
+| Direct3D 9, first build with the right picture | 6.0 | 1.4 | 0.9 | 0.9 | 166.4 / 512 / 1120 / 1120 | - |
+| OpenGL, 177 native | 15.5 | 4.9 | 1.9 | 1.9 | 64.5 / 144 / 251 / 526 | 0.87 |
+
+A later Direct3D 9 build shows about 9 fps in the 10 s lines, but has no clean
+race run yet. The time goes into the driver's draw calls and Present, not into
+the card.
