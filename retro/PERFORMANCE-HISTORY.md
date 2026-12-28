@@ -284,6 +284,20 @@ branch `xp-dx9`, not in a release.
 | OpenGL, 177 native | 15.5 | 4.9 | 1.9 | 1.9 | 64.5 / 144 / 251 / 526 | 0.87 |
 | OpenGL, whole graphics commands (n4) | 18.0 | 7.9 | 5.0 | 4.8 | 55.5 / 93 / 160 / 210 | 0.84 |
 
-Direct3D 9 is still slower. For about 30 s of the course it falls to 5 to 10
-fps: texture memory runs out, thousands of vertex buffers are destroyed, and
-making new ones then takes 8 to 9 ms each. Elsewhere it reaches 14 to 18 fps.
+In those Direct3D 9 runs about 30 s of the course fell to 5 to 10 fps:
+texture memory ran out, thousands of vertex buffers were destroyed, and making
+new ones then took 8 to 9 ms each.
+
+Later the same day, exclusive full screen (640x480) and the meshes in a few
+shared buffers. Statistics over the last 110 s before the stop, not the 120 s of
+the table above:
+
+| Run | fps mean | 1% low | 0.1% low | min | frame ms mean / p99 / p99.9 / max | cores |
+|---|---|---|---|---|---|---|
+| Direct3D 9, full screen, 32 MB of shared mesh buffers (D13) | 22.9 | 12.5 | 8.6 | 8.0 | 43.6 / 68 / 98 / 125 | - |
+| the same, index lists packed with MMX (D15) | 24.1 | 13.6 | 9.4 | 8.7 | 41.4 / 63 / 86 / 114 | - |
+| the same, 64 MB asked, 38 MB given (D16) | 24.2 | 13.3 | 9.8 | 9.8 | 41.2 / 62 / 90 / 102 | - |
+| as D15, sampled every 100 ms (D17) | 24.2 | 13.8 | 10.6 | 10.5 | 41.4 / 64 / 79 / 96 | - |
+
+Direct3D 9 is now the faster of the two on this PC, and the slow 30 s are gone.
+One run of that series does not count (D14, the replay stood still).
