@@ -67,6 +67,7 @@ set(GAME_SOURCES
     src/recomp_manual.c
     src/dsound_hle.c        # FZ_DSOUND: DirectSound in software
     src/car_list.c          # more than 300 cars (FZ_CAR_LIST)
+    src/replay_capture.c    # captures for tests/tree_replay (FZ_REPLAY_CAPTURE)
     src/quit_menu.c         # "Quit Game" in the title's menus (FZ_QUIT_MENU)
     # Add game-specific sources here, e.g.:
     # src/asset_loader.c
@@ -78,6 +79,15 @@ set(GAME_SOURCES
 #   src/recomp/gen/recomp_funcs.h    - extern declarations for all recompiled functions
 #   src/recomp/recomp_dispatch.h     - binary search dispatch table
 #   src/recomp/recomp_types.h        - register model, ICALL macros, MEM helpers
+
+# Functions of the title written by hand for 32-bit builds (x87 and SSE1);
+# elsewhere recomp_manual.c leads their wrappers to the lifted code.
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    file(GLOB NATIVE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/native/*.c)
+    set_source_files_properties(${NATIVE_SOURCES} PROPERTIES COMPILE_OPTIONS "/Oi;/GS-;/Gy")
+    list(APPEND GAME_SOURCES ${NATIVE_SOURCES})
+    set_source_files_properties(src/recomp_manual.c PROPERTIES COMPILE_DEFINITIONS FZ_NATIVE_FILES)
+endif()
 
 add_executable(${PROJECT_NAME} WIN32
     ${GAME_SOURCES}
@@ -98,7 +108,8 @@ add_dependencies(${PROJECT_NAME} check_lift)
 # The GP's effects program compiled ahead of time (src/gp/gp_effects.c,
 # generated ahead of time from a race recording of the DSP; optional,
 # main.c hands it to the APU). It includes the runtime's dsp56k.c.
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/gp/gp_effects.c)
+option(FORZA_GP_EFFECTS "Compile src/gp/gp_effects.c when it is there" ON)
+if(FORZA_GP_EFFECTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/src/gp/gp_effects.c)
     target_sources(${PROJECT_NAME} PRIVATE src/gp/gp_effects.c)
     set_source_files_properties(src/gp/gp_effects.c PROPERTIES
         INCLUDE_DIRECTORIES ${XBOXRECOMP_DIR}/src/apu)
@@ -172,6 +183,7 @@ if(MSVC)
         /LARGEADDRESSAWARE
         /MAP    # linker map, so tools/symbolize.py can name a crash address
         /DYNAMICBASE:NO   # fixed 0x140000000 base, so a crash RIP matches the map
+        /Brepro           # no time of the build in it: the same sources give the same bytes
     )
     # The generated code files can be very large. Increase object file section limit.
     target_compile_options(${PROJECT_NAME} PRIVATE /bigobj)

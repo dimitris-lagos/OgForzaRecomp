@@ -57,6 +57,8 @@ extern volatile uint64_t g_icall_count;
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 #include "car_list.h"
 #include "quit_menu.h"
+#include "replay_capture.h"   /* FZ_REPLAY_CAPTURE */
+#include "nv2a_index_lists.h"
 
 extern void xbox_async_io_dump_recent(const char *why);   /* kernel.h */
 
@@ -132,6 +134,7 @@ static void fz_dump_compressed_input(uint32_t self)
  * CompressedFileInput the object is in ebp after a failed inflate
  * (0x0028352C) and in esi after a failed read or wait (0x00283255,
  * 0x0028330C); the asynchronous reads before it come from the runtime. */
+extern void xbox_cache_doubt(void);     /* src/kernel/cache_keep.c */
 void sub_0025D620_enter(void)
 {
     uint32_t path = MEM32(g_esp + 4);
@@ -154,6 +157,7 @@ void sub_0025D620_enter(void)
         fz_dump_compressed_input(g_esi);
     fflush(stderr);
     xbox_async_io_dump_recent("DirtyDisc_Fatal");
+    xbox_cache_doubt();                 /* the bad data may be the cache drive's copy */
 }
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -203,6 +207,7 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
      */
     if (xbox_va >= 0xFFFE0000u)   /* FZ_DSOUND: a stream's XMediaObject methods */
         return dsound_hle_lookup(xbox_va);
+    FZ_REPLAY_CAPTURE_HOOK();
 
     (void)xbox_va;
     return (recomp_func_t)0;
@@ -3328,6 +3333,35 @@ static void fz_replay_load(void)
 
 extern void sub_0047E7E0_gen(void);
 extern int xbox_InputLatchRead(void *gamepad);     /* src/input/input_latch.h */
+
+/* A held button counts again when the time since the last press (the timer at
+ * 0x591D10) has passed the menu's repeat time. The timer is real time, so a
+ * frame that hung for 300 ms with a button down gave a second press nobody
+ * made. The repeat sees no more than FZ_REPEAT_GAP_MS of such a gap: the rest
+ * is put onto the timer's start. FZ_REPEAT_REALTIME=1: as the title has it. */
+#define FZ_PRESS_TIMER   0x00591D10u
+#define FZ_REPEAT_GAP_MS 70.0
+#define FZ_TICKS_PER_MS  733000.0       /* Time_MeasuredStep's 1.364256e-9 s a tick */
+static void fz_repeat_gap(void)
+{
+    static double last;
+    static int realtime = -1;
+    double now = fz_host_ms(), gap = now - last;
+    if (realtime < 0) {
+        const char *v = getenv("FZ_REPEAT_REALTIME");
+        realtime = v && *v == '1';
+    }
+    if (last != 0.0 && gap > FZ_REPEAT_GAP_MS && !realtime) {
+        uint64_t start = MEM32(FZ_PRESS_TIMER) | (uint64_t)MEM32(FZ_PRESS_TIMER + 4) << 32;
+        uint64_t tsc = xbox_ReadTimeStampCounter();
+        start += (uint64_t)((gap - FZ_REPEAT_GAP_MS) * FZ_TICKS_PER_MS);
+        if (start > tsc)                /* restarted inside the gap */
+            start = tsc;
+        MEM32(FZ_PRESS_TIMER) = (uint32_t)start;
+        MEM32(FZ_PRESS_TIMER + 4) = (uint32_t)(start >> 32);
+    }
+    last = now;
+}
 void sub_0047E7E0(void)
 {
     uint32_t h = MEM32(g_esp + 4), st = MEM32(g_esp + 8);
@@ -3349,6 +3383,7 @@ void sub_0047E7E0(void)
     if (h != fz_pad_handle)
         return;
     fz_pad_reads++;
+    fz_repeat_gap();
     {
         /* At 12 frames a second a short press fell between two of these reads
          * and one the USB reports brought late lasted into the menus' repeat:
@@ -3439,6 +3474,8 @@ extern void sub_0001A650_gen(void);
 void sub_0001A650(void)
 {
     int frame = MEM32(g_esp) == 0x00092D4Fu;
+    if (g_ecx == FZ_PRESS_TIMER)        /* a frame that hung after its pad read */
+        fz_repeat_gap();
     sub_0001A650_gen();
     if (!frame)
         return;
@@ -4732,6 +4769,10 @@ void sub_000FF4F0(void)
  * goes a byte at a time and most calls are repeats. A difference goes to the
  * lifted code, which copies and sends. */
 extern void sub_001DA100_gen(void);
+#ifdef FZ_NATIVE_FILES                    /* the complete form: native/render_state.c */
+extern void nat_001DA100(void);
+void sub_001DA100(void) { nat_001DA100(); }
+#else
 void sub_001DA100(void)
 {
     if (FZ_HOT() && MEM8(0x554904) != 0) {
@@ -4744,6 +4785,7 @@ void sub_001DA100(void)
     }
     sub_001DA100_gen();
 }
+#endif
 
 /* __RTDynamicCast (cdecl: object, vfptr offset, source type, target type,
  * is reference). Without virtual bases the answer depends only on the class
@@ -4793,7 +4835,8 @@ void sub_002F881D(void)
 /* D3DDevice_DrawIndexedVertices (stdcall: primitive, index count, indices).
  * The commands are the library's own, in packets of the same sizes; the index
  * copy is one memcpy a packet in place of its MMX streaming loop, which the
- * lifted code carries out through eight registers in memory. */
+ * lifted code carries out through eight registers in memory. Indices drawn
+ * before and not written since go as one word (nv2a_index_lists.h). */
 extern void sub_003BD810(void);           /* BeginStateBig(dwords) -> put */
 extern void sub_003BD490(void);
 extern void sub_003C44A0(void);           /* CDevice::SetStateVB(this, base) */
@@ -4809,7 +4852,7 @@ static uint32_t fz_begin_state(uint32_t dwords)
 extern void sub_003BAA40_gen(void);
 void sub_003BAA40(void)
 {
-    uint32_t prim, count, data, dev, put, align, dwords, flags;
+    uint32_t prim, count, data, dev, put, align, dwords, flags, list;
 
     if (!FZ_HOT()) {
         sub_003BAA40_gen();
@@ -4828,6 +4871,13 @@ void sub_003BAA40(void)
     MEM32(put) = 0x417FCu;                /* SET_BEGIN_END */
     MEM32(put + 4) = prim;
     put += 8;
+    list = nv2a_index_list_ask(data, count);
+    if (list) {
+        MEM32(put) = 0x40000u | NV2A_INDEX_LIST_METHOD;
+        MEM32(put + 4) = list;
+        put += 8;
+        goto end;
+    }
     align = ((0u - put) >> 2) & 7u;       /* dwords to a 32-byte line */
     if (count >= 2u * align + 0x3Eu) {
         if (align) {
@@ -4860,6 +4910,7 @@ void sub_003BAA40(void)
         MEM32(put + 4) = MEM16(data);
         put += 8;
     }
+end:
     MEM32(put) = 0x417FCu;
     MEM32(put + 4) = 0u;
     flags = MEM32(dev + 8);
@@ -5475,6 +5526,10 @@ void sub_00244030(void)
  * original asks through the table. */
 extern void sub_0026DCE6(void);
 extern void sub_00243E80_gen(void);
+#ifdef FZ_NATIVE_FILES                    /* the complete form: native/ai_predict.c */
+extern void nat_00243E80(void);
+void sub_00243E80(void) { nat_00243E80(); }
+#else
 void sub_00243E80(void)
 {
     const int mode = FZ_HOT();
@@ -5509,6 +5564,7 @@ void sub_00243E80(void)
         g_ecx = line;
     fz_return_point(mode, sub_00243E80_gen, out, d, 12);
 }
+#endif
 
 /* CSpeedComputer_GetOptimalSpeed (0x002587B0, thiscall: waypoint, top speed,
  * sideways acceleration): the speed of a bend, kept for the last +0x18
@@ -5624,6 +5680,10 @@ static int fz_brake_speed(uint32_t computer, uint32_t *kept, float *speed)
 }
 
 extern void sub_00258A60_gen(void);
+#ifdef FZ_NATIVE_FILES                    /* the complete form: native/ai_predict.c */
+extern void nat_00258A60(void);
+void sub_00258A60(void) { nat_00258A60(); }
+#else
 void sub_00258A60(void)
 {
     const int mode = FZ_HOT();
@@ -5660,6 +5720,7 @@ void sub_00258A60(void)
     fz_return_x87(speed);
     g_esp += 24;
 }
+#endif
 
 /* Tri_TouchesSphere (0x000F20C0, cdecl: polygon, point, radius): is the point,
  * brought onto the polygon's plane (normal +0x10), nearer than the radius to
@@ -6077,3 +6138,745 @@ void sub_00168A30(void)
     for (i = 0x2Cu; i < 0x40u; i += 4u)
         MEM32(row + i) = 0;
 }
+/* BEGIN agent-managed:native-entries */
+/* Written by scripts/xp/build/native_entries.py from src/native. */
+extern void sub_00019F60(void);
+extern void sub_0003A320(void);
+extern void sub_0003FF60(void);
+extern void sub_00040D60(void);
+extern void sub_00040EB0(void);
+extern void sub_000521F0(void);
+extern void sub_00052240(void);
+extern void sub_00072660(void);
+extern void sub_000726E0(void);
+extern void sub_00073780(void);
+extern void sub_000771A0(void);
+extern void sub_000AF490(void);
+extern void sub_000B2CD0(void);
+extern void sub_000BD9C0(void);
+extern void sub_000BE250(void);
+extern void sub_000BE2C0(void);
+extern void sub_000BF540(void);
+extern void sub_000BF650(void);
+extern void sub_000C2050(void);
+extern void sub_000DBC70(void);
+extern void sub_000DC250(void);
+extern void sub_000DE870(void);
+extern void sub_000E3F60(void);
+extern void sub_000E4300(void);
+extern void sub_000E5790(void);
+extern void sub_000F4300(void);
+extern void sub_000F78B0(void);
+extern void sub_000F7900(void);
+extern void sub_000FEAD0(void);
+extern void sub_000FF4F0(void);
+extern void sub_001011E0(void);
+extern void sub_00101D50(void);
+extern void sub_00101E60(void);
+extern void sub_001D2270(void);
+extern void sub_001D22B0(void);
+extern void sub_00227590(void);
+extern void sub_002278F0(void);
+extern void sub_0023DB80(void);
+extern void sub_00241270(void);
+extern void sub_0024FA00(void);
+extern void sub_002525D0(void);
+extern void sub_00258660(void);
+extern void sub_0026ED0A(void);
+extern void sub_0026FF20(void);
+extern void sub_002F881D(void);
+extern void sub_003B74D0(void);
+extern void sub_003B7800(void);
+extern void sub_003B7840(void);
+extern void sub_003B7880(void);
+extern void sub_003B78D0(void);
+extern void sub_003B7940(void);
+extern void sub_003B7980(void);
+extern void sub_003B79C0(void);
+extern void sub_003B7A20(void);
+extern void sub_003B7A90(void);
+extern void sub_003B7B10(void);
+extern void sub_003B7B90(void);
+extern void sub_003B7BF0(void);
+extern void sub_003B7C40(void);
+extern void sub_003B7CA0(void);
+extern void sub_003B7D20(void);
+extern void sub_003B7D70(void);
+extern void sub_003B7E80(void);
+extern void sub_003B7EF0(void);
+extern void sub_003B7F30(void);
+extern void sub_003B80D0(void);
+extern void sub_003B87F0(void);
+extern void sub_003B8880(void);
+extern void sub_003B8920(void);
+extern void sub_003B8990(void);
+extern void sub_003B89C0(void);
+extern void sub_003B8A30(void);
+extern void sub_003B8AA0(void);
+extern void sub_003B8AC0(void);
+extern void sub_003B8AE0(void);
+extern void sub_003B8B00(void);
+extern void sub_003B8B30(void);
+extern void sub_003B8B60(void);
+extern void sub_003B8BE0(void);
+extern void sub_003B8C30(void);
+extern void sub_003BBDF0(void);
+extern void sub_003BD490(void);
+extern void sub_003BD6C0(void);
+extern void sub_003BD990(void);
+extern void sub_003C4420(void);
+#ifndef FZ_NATIVE_FILES     /* set where src/native is built: 32-bit x86, MSVC */
+#define nat_000120A0 sub_000120A0_gen
+#define nat_00018A70 sub_00018A70_gen
+#define nat_00025800 sub_00025800_gen
+#define nat_00027FB0 sub_00027FB0_gen
+#define nat_00032190 sub_00032190_gen
+#define nat_000322A0 sub_000322A0_gen
+#define nat_00032AB0 sub_00032AB0_gen
+#define nat_000431D0 sub_000431D0_gen
+#define nat_0004CA70 sub_0004CA70_gen
+#define nat_00057E90 sub_00057E90_gen
+#define nat_00075530 sub_00075530_gen
+#define nat_000769C0 sub_000769C0_gen
+#define nat_00076A00 sub_00076A00_gen
+#define nat_00076E80 sub_00076E80_gen
+#define nat_00077060 sub_00077060_gen
+#define nat_000804B0 sub_000804B0_gen
+#define nat_000804E0 sub_000804E0_gen
+#define nat_000B0610 sub_000B0610_gen
+#define nat_000B0730 sub_000B0730_gen
+#define nat_000B0F60 sub_000B0F60_gen
+#define nat_000B1B50 sub_000B1B50_gen
+#define nat_000B24A0 sub_000B24A0_gen
+#define nat_000B2E00 sub_000B2E00_gen
+#define nat_000DA050 sub_000DA050_gen
+#define nat_000DA1B0 sub_000DA1B0_gen
+#define nat_000DA2E0 sub_000DA2E0_gen
+#define nat_000DB260 sub_000DB260_gen
+#define nat_000DB600 sub_000DB600_gen
+#define nat_000DB6E0 sub_000DB6E0_gen
+#define nat_000DBAF0 sub_000DBAF0_gen
+#define nat_000DC1F0 sub_000DC1F0_gen
+#define nat_000DC2F0 sub_000DC2F0_gen
+#define nat_000DCA20 sub_000DCA20_gen
+#define nat_000DD3A0 sub_000DD3A0_gen
+#define nat_000DD6C0 sub_000DD6C0_gen
+#define nat_000DE8D0 sub_000DE8D0_gen
+#define nat_000DE920 sub_000DE920_gen
+#define nat_000DE980 sub_000DE980_gen
+#define nat_000DF200 sub_000DF200_gen
+#define nat_000DF310 sub_000DF310_gen
+#define nat_000DF570 sub_000DF570_gen
+#define nat_000DF980 sub_000DF980_gen
+#define nat_000DFAF0 sub_000DFAF0_gen
+#define nat_000DFB80 sub_000DFB80_gen
+#define nat_000DFEB0 sub_000DFEB0_gen
+#define nat_000E00B0 sub_000E00B0_gen
+#define nat_000E0B70 sub_000E0B70_gen
+#define nat_000E0D30 sub_000E0D30_gen
+#define nat_000E0F50 sub_000E0F50_gen
+#define nat_000E1130 sub_000E1130_gen
+#define nat_000E1210 sub_000E1210_gen
+#define nat_000E12D0 sub_000E12D0_gen
+#define nat_000E1570 sub_000E1570_gen
+#define nat_000E1810 sub_000E1810_gen
+#define nat_000E1E80 sub_000E1E80_gen
+#define nat_000E24A0 sub_000E24A0_gen
+#define nat_000E2A00 sub_000E2A00_gen
+#define nat_000E2BC0 sub_000E2BC0_gen
+#define nat_000E2FA0 sub_000E2FA0_gen
+#define nat_000E3150 sub_000E3150_gen
+#define nat_000E32E0 sub_000E32E0_gen
+#define nat_000E44C0 sub_000E44C0_gen
+#define nat_000E4520 sub_000E4520_gen
+#define nat_000E4EF0 sub_000E4EF0_gen
+#define nat_000E5070 sub_000E5070_gen
+#define nat_000E58D0 sub_000E58D0_gen
+#define nat_000E5A00 sub_000E5A00_gen
+#define nat_000E5CA0 sub_000E5CA0_gen
+#define nat_000E5F50 sub_000E5F50_gen
+#define nat_000E5FA0 sub_000E5FA0_gen
+#define nat_000E6050 sub_000E6050_gen
+#define nat_000E6090 sub_000E6090_gen
+#define nat_000E6A00 sub_000E6A00_gen
+#define nat_000E6FD0 sub_000E6FD0_gen
+#define nat_000E75C0 sub_000E75C0_gen
+#define nat_000E8320 sub_000E8320_gen
+#define nat_000E8450 sub_000E8450_gen
+#define nat_000E8C90 sub_000E8C90_gen
+#define nat_000E9080 sub_000E9080_gen
+#define nat_000E9500 sub_000E9500_gen
+#define nat_000E9590 sub_000E9590_gen
+#define nat_000F1B20 sub_000F1B20_gen
+#define nat_000F3370 sub_000F3370_gen
+#define nat_000F48C0 sub_000F48C0_gen
+#define nat_000F48F0 sub_000F48F0_gen
+#define nat_000F6A70 sub_000F6A70_gen
+#define nat_000F6C60 sub_000F6C60_gen
+#define nat_000F9BE0 sub_000F9BE0_gen
+#define nat_000F9D40 sub_000F9D40_gen
+#define nat_000F9DB0 sub_000F9DB0_gen
+#define nat_000FA000 sub_000FA000_gen
+#define nat_000FAA10 sub_000FAA10_gen
+#define nat_000FAAC0 sub_000FAAC0_gen
+#define nat_001007F0 sub_001007F0_gen
+#define nat_00100820 sub_00100820_gen
+#define nat_00100FC0 sub_00100FC0_gen
+#define nat_00101230 sub_00101230_gen
+#define nat_00101450 sub_00101450_gen
+#define nat_001017B0 sub_001017B0_gen
+#define nat_00101F60 sub_00101F60_gen
+#define nat_001D8D80 sub_001D8D80_gen
+#define nat_001D8DC0 sub_001D8DC0_gen
+#define nat_001D8E00 sub_001D8E00_gen
+#define nat_001D8E40 sub_001D8E40_gen
+#define nat_001D8E80 sub_001D8E80_gen
+#define nat_001D9EF0 sub_001D9EF0_gen
+#define nat_001DA670 sub_001DA670_gen
+#define nat_001DA830 sub_001DA830_gen
+#define nat_001DAA70 sub_001DAA70_gen
+#define nat_001DAB10 sub_001DAB10_gen
+#define nat_001FAA60 sub_001FAA60_gen
+#define nat_0022DC70 sub_0022DC70_gen
+#define nat_0022DF30 sub_0022DF30_gen
+#define nat_0022E120 sub_0022E120_gen
+#define nat_0022E1A0 sub_0022E1A0_gen
+#define nat_0022E7B0 sub_0022E7B0_gen
+#define nat_0022EC50 sub_0022EC50_gen
+#define nat_0022ECD0 sub_0022ECD0_gen
+#define nat_0022EF30 sub_0022EF30_gen
+#define nat_0022F840 sub_0022F840_gen
+#define nat_0022F880 sub_0022F880_gen
+#define nat_0022FBF0 sub_0022FBF0_gen
+#define nat_00230F90 sub_00230F90_gen
+#define nat_00231DB0 sub_00231DB0_gen
+#define nat_0023A2F0 sub_0023A2F0_gen
+#define nat_0023A3C0 sub_0023A3C0_gen
+#define nat_0023A930 sub_0023A930_gen
+#define nat_00242070 sub_00242070_gen
+#define nat_00243D80 sub_00243D80_gen
+#define nat_00243DB0 sub_00243DB0_gen
+#define nat_00244390 sub_00244390_gen
+#define nat_0024C070 sub_0024C070_gen
+#define nat_0024C680 sub_0024C680_gen
+#define nat_0024C760 sub_0024C760_gen
+#define nat_0024C900 sub_0024C900_gen
+#define nat_0024CB70 sub_0024CB70_gen
+#define nat_0024CF30 sub_0024CF30_gen
+#define nat_0024D530 sub_0024D530_gen
+#define nat_0024D750 sub_0024D750_gen
+#define nat_0024D7B0 sub_0024D7B0_gen
+#define nat_0024DDD0 sub_0024DDD0_gen
+#define nat_0024E080 sub_0024E080_gen
+#define nat_0024E140 sub_0024E140_gen
+#define nat_0024E2A0 sub_0024E2A0_gen
+#define nat_0024FCA0 sub_0024FCA0_gen
+#define nat_00250550 sub_00250550_gen
+#define nat_00250A50 sub_00250A50_gen
+#define nat_00250BC0 sub_00250BC0_gen
+#define nat_00256790 sub_00256790_gen
+#define nat_003B7500 sub_003B7500_gen
+#define nat_003B82C0 sub_003B82C0_gen
+#define nat_003BACA0 sub_003BACA0_gen
+#define nat_003BACE0 sub_003BACE0_gen
+#define nat_003BAD40 sub_003BAD40_gen
+#define nat_003BAD90 sub_003BAD90_gen
+#define nat_003BADD0 sub_003BADD0_gen
+#define nat_003BB080 sub_003BB080_gen
+#define nat_003BB4A0 sub_003BB4A0_gen
+#define nat_003BB4F0 sub_003BB4F0_gen
+#define nat_003BB5D0 sub_003BB5D0_gen
+#define nat_003BB970 sub_003BB970_gen
+#define nat_003BD810 sub_003BD810_gen
+#define nat_003C0290 sub_003C0290_gen
+#endif
+extern void sub_000120A0_gen(void);
+extern void nat_000120A0(void);
+void sub_000120A0(void) { nat_000120A0(); }
+extern void sub_00018A70_gen(void);
+extern void nat_00018A70(void);
+void sub_00018A70(void) { nat_00018A70(); }
+extern void sub_00025800_gen(void);
+extern void nat_00025800(void);
+void sub_00025800(void) { nat_00025800(); }
+extern void sub_00027FB0_gen(void);
+extern void nat_00027FB0(void);
+void sub_00027FB0(void) { nat_00027FB0(); }
+extern void sub_00032190_gen(void);
+extern void nat_00032190(void);
+void sub_00032190(void) { nat_00032190(); }
+extern void sub_000322A0_gen(void);
+extern void nat_000322A0(void);
+void sub_000322A0(void) { nat_000322A0(); }
+extern void sub_00032AB0_gen(void);
+extern void nat_00032AB0(void);
+void sub_00032AB0(void) { nat_00032AB0(); }
+extern void sub_000431D0_gen(void);
+extern void nat_000431D0(void);
+void sub_000431D0(void) { nat_000431D0(); }
+extern void sub_0004CA70_gen(void);
+extern void nat_0004CA70(void);
+void sub_0004CA70(void) { nat_0004CA70(); }
+extern void sub_00057E90_gen(void);
+extern void nat_00057E90(void);
+void sub_00057E90(void) { nat_00057E90(); }
+extern void sub_00075530_gen(void);
+extern void nat_00075530(void);
+void sub_00075530(void) { nat_00075530(); }
+extern void sub_000769C0_gen(void);
+extern void nat_000769C0(void);
+void sub_000769C0(void) { nat_000769C0(); }
+extern void sub_00076A00_gen(void);
+extern void nat_00076A00(void);
+void sub_00076A00(void) { nat_00076A00(); }
+extern void sub_00076E80_gen(void);
+extern void nat_00076E80(void);
+void sub_00076E80(void) { nat_00076E80(); }
+extern void sub_00077060_gen(void);
+extern void nat_00077060(void);
+void sub_00077060(void) { nat_00077060(); }
+extern void sub_000804B0_gen(void);
+extern void nat_000804B0(void);
+void sub_000804B0(void) { nat_000804B0(); }
+extern void sub_000804E0_gen(void);
+extern void nat_000804E0(void);
+void sub_000804E0(void) { nat_000804E0(); }
+extern void sub_000B0610_gen(void);
+extern void nat_000B0610(void);
+void sub_000B0610(void) { nat_000B0610(); }
+extern void sub_000B0730_gen(void);
+extern void nat_000B0730(void);
+void sub_000B0730(void) { nat_000B0730(); }
+extern void sub_000B0F60_gen(void);
+extern void nat_000B0F60(void);
+void sub_000B0F60(void) { nat_000B0F60(); }
+extern void sub_000B1B50_gen(void);
+extern void nat_000B1B50(void);
+void sub_000B1B50(void) { nat_000B1B50(); }
+extern void sub_000B24A0_gen(void);
+extern void nat_000B24A0(void);
+void sub_000B24A0(void) { nat_000B24A0(); }
+extern void sub_000B2E00_gen(void);
+extern void nat_000B2E00(void);
+void sub_000B2E00(void) { nat_000B2E00(); }
+extern void sub_000DA050_gen(void);
+extern void nat_000DA050(void);
+void sub_000DA050(void) { nat_000DA050(); }
+extern void sub_000DA1B0_gen(void);
+extern void nat_000DA1B0(void);
+void sub_000DA1B0(void) { nat_000DA1B0(); }
+extern void sub_000DA2E0_gen(void);
+extern void nat_000DA2E0(void);
+void sub_000DA2E0(void) { nat_000DA2E0(); }
+extern void sub_000DB260_gen(void);
+extern void nat_000DB260(void);
+void sub_000DB260(void) { nat_000DB260(); }
+extern void sub_000DB600_gen(void);
+extern void nat_000DB600(void);
+void sub_000DB600(void) { nat_000DB600(); }
+extern void sub_000DB6E0_gen(void);
+extern void nat_000DB6E0(void);
+void sub_000DB6E0(void) { nat_000DB6E0(); }
+extern void sub_000DBAF0_gen(void);
+extern void nat_000DBAF0(void);
+void sub_000DBAF0(void) { nat_000DBAF0(); }
+extern void sub_000DC1F0_gen(void);
+extern void nat_000DC1F0(void);
+void sub_000DC1F0(void) { nat_000DC1F0(); }
+extern void sub_000DC2F0_gen(void);
+extern void nat_000DC2F0(void);
+void sub_000DC2F0(void) { nat_000DC2F0(); }
+extern void sub_000DCA20_gen(void);
+extern void nat_000DCA20(void);
+void sub_000DCA20(void) { nat_000DCA20(); }
+extern void sub_000DD3A0_gen(void);
+extern void nat_000DD3A0(void);
+void sub_000DD3A0(void) { nat_000DD3A0(); }
+extern void sub_000DD6C0_gen(void);
+extern void nat_000DD6C0(void);
+void sub_000DD6C0(void) { nat_000DD6C0(); }
+extern void sub_000DE8D0_gen(void);
+extern void nat_000DE8D0(void);
+void sub_000DE8D0(void) { nat_000DE8D0(); }
+extern void sub_000DE920_gen(void);
+extern void nat_000DE920(void);
+void sub_000DE920(void) { nat_000DE920(); }
+extern void sub_000DE980_gen(void);
+extern void nat_000DE980(void);
+void sub_000DE980(void) { nat_000DE980(); }
+extern void sub_000DF200_gen(void);
+extern void nat_000DF200(void);
+void sub_000DF200(void) { nat_000DF200(); }
+extern void sub_000DF310_gen(void);
+extern void nat_000DF310(void);
+void sub_000DF310(void) { nat_000DF310(); }
+extern void sub_000DF570_gen(void);
+extern void nat_000DF570(void);
+void sub_000DF570(void) { nat_000DF570(); }
+extern void sub_000DF980_gen(void);
+extern void nat_000DF980(void);
+void sub_000DF980(void) { nat_000DF980(); }
+extern void sub_000DFAF0_gen(void);
+extern void nat_000DFAF0(void);
+void sub_000DFAF0(void) { nat_000DFAF0(); }
+extern void sub_000DFB80_gen(void);
+extern void nat_000DFB80(void);
+void sub_000DFB80(void) { nat_000DFB80(); }
+extern void sub_000DFEB0_gen(void);
+extern void nat_000DFEB0(void);
+void sub_000DFEB0(void) { nat_000DFEB0(); }
+extern void sub_000E00B0_gen(void);
+extern void nat_000E00B0(void);
+void sub_000E00B0(void) { nat_000E00B0(); }
+extern void sub_000E0B70_gen(void);
+extern void nat_000E0B70(void);
+void sub_000E0B70(void) { nat_000E0B70(); }
+extern void sub_000E0D30_gen(void);
+extern void nat_000E0D30(void);
+void sub_000E0D30(void) { nat_000E0D30(); }
+extern void sub_000E0F50_gen(void);
+extern void nat_000E0F50(void);
+void sub_000E0F50(void) { nat_000E0F50(); }
+extern void sub_000E1130_gen(void);
+extern void nat_000E1130(void);
+void sub_000E1130(void) { nat_000E1130(); }
+extern void sub_000E1210_gen(void);
+extern void nat_000E1210(void);
+void sub_000E1210(void) { nat_000E1210(); }
+extern void sub_000E12D0_gen(void);
+extern void nat_000E12D0(void);
+void sub_000E12D0(void) { nat_000E12D0(); }
+extern void sub_000E1570_gen(void);
+extern void nat_000E1570(void);
+void sub_000E1570(void) { nat_000E1570(); }
+extern void sub_000E1810_gen(void);
+extern void nat_000E1810(void);
+void sub_000E1810(void) { nat_000E1810(); }
+extern void sub_000E1E80_gen(void);
+extern void nat_000E1E80(void);
+void sub_000E1E80(void) { nat_000E1E80(); }
+extern void sub_000E24A0_gen(void);
+extern void nat_000E24A0(void);
+void sub_000E24A0(void) { nat_000E24A0(); }
+extern void sub_000E2A00_gen(void);
+extern void nat_000E2A00(void);
+void sub_000E2A00(void) { nat_000E2A00(); }
+extern void sub_000E2BC0_gen(void);
+extern void nat_000E2BC0(void);
+void sub_000E2BC0(void) { nat_000E2BC0(); }
+extern void sub_000E2FA0_gen(void);
+extern void nat_000E2FA0(void);
+void sub_000E2FA0(void) { nat_000E2FA0(); }
+extern void sub_000E3150_gen(void);
+extern void nat_000E3150(void);
+void sub_000E3150(void) { nat_000E3150(); }
+extern void sub_000E32E0_gen(void);
+extern void nat_000E32E0(void);
+void sub_000E32E0(void) { nat_000E32E0(); }
+extern void sub_000E44C0_gen(void);
+extern void nat_000E44C0(void);
+void sub_000E44C0(void) { nat_000E44C0(); }
+extern void sub_000E4520_gen(void);
+extern void nat_000E4520(void);
+void sub_000E4520(void) { nat_000E4520(); }
+extern void sub_000E4EF0_gen(void);
+extern void nat_000E4EF0(void);
+void sub_000E4EF0(void) { nat_000E4EF0(); }
+extern void sub_000E5070_gen(void);
+extern void nat_000E5070(void);
+void sub_000E5070(void) { nat_000E5070(); }
+extern void sub_000E58D0_gen(void);
+extern void nat_000E58D0(void);
+void sub_000E58D0(void) { nat_000E58D0(); }
+extern void sub_000E5A00_gen(void);
+extern void nat_000E5A00(void);
+void sub_000E5A00(void) { nat_000E5A00(); }
+extern void sub_000E5CA0_gen(void);
+extern void nat_000E5CA0(void);
+void sub_000E5CA0(void) { nat_000E5CA0(); }
+extern void sub_000E5F50_gen(void);
+extern void nat_000E5F50(void);
+void sub_000E5F50(void) { nat_000E5F50(); }
+extern void sub_000E5FA0_gen(void);
+extern void nat_000E5FA0(void);
+void sub_000E5FA0(void) { nat_000E5FA0(); }
+extern void sub_000E6050_gen(void);
+extern void nat_000E6050(void);
+void sub_000E6050(void) { nat_000E6050(); }
+extern void sub_000E6090_gen(void);
+extern void nat_000E6090(void);
+void sub_000E6090(void) { nat_000E6090(); }
+extern void sub_000E6A00_gen(void);
+extern void nat_000E6A00(void);
+void sub_000E6A00(void) { nat_000E6A00(); }
+extern void sub_000E6FD0_gen(void);
+extern void nat_000E6FD0(void);
+void sub_000E6FD0(void) { nat_000E6FD0(); }
+extern void sub_000E75C0_gen(void);
+extern void nat_000E75C0(void);
+void sub_000E75C0(void) { nat_000E75C0(); }
+extern void sub_000E8320_gen(void);
+extern void nat_000E8320(void);
+void sub_000E8320(void) { nat_000E8320(); }
+extern void sub_000E8450_gen(void);
+extern void nat_000E8450(void);
+void sub_000E8450(void) { nat_000E8450(); }
+extern void sub_000E8C90_gen(void);
+extern void nat_000E8C90(void);
+void sub_000E8C90(void) { nat_000E8C90(); }
+extern void sub_000E9080_gen(void);
+extern void nat_000E9080(void);
+void sub_000E9080(void) { nat_000E9080(); }
+extern void sub_000E9500_gen(void);
+extern void nat_000E9500(void);
+void sub_000E9500(void) { nat_000E9500(); }
+extern void sub_000E9590_gen(void);
+extern void nat_000E9590(void);
+void sub_000E9590(void) { nat_000E9590(); }
+extern void sub_000F1B20_gen(void);
+extern void nat_000F1B20(void);
+void sub_000F1B20(void) { nat_000F1B20(); }
+extern void sub_000F3370_gen(void);
+extern void nat_000F3370(void);
+void sub_000F3370(void) { nat_000F3370(); }
+extern void sub_000F48C0_gen(void);
+extern void nat_000F48C0(void);
+void sub_000F48C0(void) { nat_000F48C0(); }
+extern void sub_000F48F0_gen(void);
+extern void nat_000F48F0(void);
+void sub_000F48F0(void) { nat_000F48F0(); }
+extern void sub_000F6A70_gen(void);
+extern void nat_000F6A70(void);
+void sub_000F6A70(void) { nat_000F6A70(); }
+extern void sub_000F6C60_gen(void);
+extern void nat_000F6C60(void);
+void sub_000F6C60(void) { nat_000F6C60(); }
+extern void sub_000F9BE0_gen(void);
+extern void nat_000F9BE0(void);
+void sub_000F9BE0(void) { nat_000F9BE0(); }
+extern void sub_000F9D40_gen(void);
+extern void nat_000F9D40(void);
+void sub_000F9D40(void) { nat_000F9D40(); }
+extern void sub_000F9DB0_gen(void);
+extern void nat_000F9DB0(void);
+void sub_000F9DB0(void) { nat_000F9DB0(); }
+extern void sub_000FA000_gen(void);
+extern void nat_000FA000(void);
+void sub_000FA000(void) { nat_000FA000(); }
+extern void sub_000FAA10_gen(void);
+extern void nat_000FAA10(void);
+void sub_000FAA10(void) { nat_000FAA10(); }
+extern void sub_000FAAC0_gen(void);
+extern void nat_000FAAC0(void);
+void sub_000FAAC0(void) { nat_000FAAC0(); }
+extern void sub_001007F0_gen(void);
+extern void nat_001007F0(void);
+void sub_001007F0(void) { nat_001007F0(); }
+extern void sub_00100820_gen(void);
+extern void nat_00100820(void);
+void sub_00100820(void) { nat_00100820(); }
+extern void sub_00100FC0_gen(void);
+extern void nat_00100FC0(void);
+void sub_00100FC0(void) { nat_00100FC0(); }
+extern void sub_00101230_gen(void);
+extern void nat_00101230(void);
+void sub_00101230(void) { nat_00101230(); }
+extern void sub_00101450_gen(void);
+extern void nat_00101450(void);
+void sub_00101450(void) { nat_00101450(); }
+extern void sub_001017B0_gen(void);
+extern void nat_001017B0(void);
+void sub_001017B0(void) { nat_001017B0(); }
+extern void sub_00101F60_gen(void);
+extern void nat_00101F60(void);
+void sub_00101F60(void) { nat_00101F60(); }
+extern void sub_001D8D80_gen(void);
+extern void nat_001D8D80(void);
+void sub_001D8D80(void) { nat_001D8D80(); }
+extern void sub_001D8DC0_gen(void);
+extern void nat_001D8DC0(void);
+void sub_001D8DC0(void) { nat_001D8DC0(); }
+extern void sub_001D8E00_gen(void);
+extern void nat_001D8E00(void);
+void sub_001D8E00(void) { nat_001D8E00(); }
+extern void sub_001D8E40_gen(void);
+extern void nat_001D8E40(void);
+void sub_001D8E40(void) { nat_001D8E40(); }
+extern void sub_001D8E80_gen(void);
+extern void nat_001D8E80(void);
+void sub_001D8E80(void) { nat_001D8E80(); }
+extern void sub_001D9EF0_gen(void);
+extern void nat_001D9EF0(void);
+void sub_001D9EF0(void) { nat_001D9EF0(); }
+extern void sub_001DA670_gen(void);
+extern void nat_001DA670(void);
+void sub_001DA670(void) { nat_001DA670(); }
+extern void sub_001DA830_gen(void);
+extern void nat_001DA830(void);
+void sub_001DA830(void) { nat_001DA830(); }
+extern void sub_001DAA70_gen(void);
+extern void nat_001DAA70(void);
+void sub_001DAA70(void) { nat_001DAA70(); }
+extern void sub_001DAB10_gen(void);
+extern void nat_001DAB10(void);
+void sub_001DAB10(void) { nat_001DAB10(); }
+extern void sub_001FAA60_gen(void);
+extern void nat_001FAA60(void);
+void sub_001FAA60(void) { nat_001FAA60(); }
+extern void sub_0022DC70_gen(void);
+extern void nat_0022DC70(void);
+void sub_0022DC70(void) { nat_0022DC70(); }
+extern void sub_0022DF30_gen(void);
+extern void nat_0022DF30(void);
+void sub_0022DF30(void) { nat_0022DF30(); }
+extern void sub_0022E120_gen(void);
+extern void nat_0022E120(void);
+void sub_0022E120(void) { nat_0022E120(); }
+extern void sub_0022E1A0_gen(void);
+extern void nat_0022E1A0(void);
+void sub_0022E1A0(void) { nat_0022E1A0(); }
+extern void sub_0022E7B0_gen(void);
+extern void nat_0022E7B0(void);
+void sub_0022E7B0(void) { nat_0022E7B0(); }
+extern void sub_0022EC50_gen(void);
+extern void nat_0022EC50(void);
+void sub_0022EC50(void) { nat_0022EC50(); }
+extern void sub_0022ECD0_gen(void);
+extern void nat_0022ECD0(void);
+void sub_0022ECD0(void) { nat_0022ECD0(); }
+extern void sub_0022EF30_gen(void);
+extern void nat_0022EF30(void);
+void sub_0022EF30(void) { nat_0022EF30(); }
+extern void sub_0022F840_gen(void);
+extern void nat_0022F840(void);
+void sub_0022F840(void) { nat_0022F840(); }
+extern void sub_0022F880_gen(void);
+extern void nat_0022F880(void);
+void sub_0022F880(void) { nat_0022F880(); }
+extern void sub_0022FBF0_gen(void);
+extern void nat_0022FBF0(void);
+void sub_0022FBF0(void) { nat_0022FBF0(); }
+extern void sub_00230F90_gen(void);
+extern void nat_00230F90(void);
+void sub_00230F90(void) { nat_00230F90(); }
+extern void sub_00231DB0_gen(void);
+extern void nat_00231DB0(void);
+void sub_00231DB0(void) { nat_00231DB0(); }
+extern void sub_0023A2F0_gen(void);
+extern void nat_0023A2F0(void);
+void sub_0023A2F0(void) { nat_0023A2F0(); }
+extern void sub_0023A3C0_gen(void);
+extern void nat_0023A3C0(void);
+void sub_0023A3C0(void) { nat_0023A3C0(); }
+extern void sub_0023A930_gen(void);
+extern void nat_0023A930(void);
+void sub_0023A930(void) { nat_0023A930(); }
+extern void sub_00242070_gen(void);
+extern void nat_00242070(void);
+void sub_00242070(void) { nat_00242070(); }
+extern void sub_00243D80_gen(void);
+extern void nat_00243D80(void);
+void sub_00243D80(void) { nat_00243D80(); }
+extern void sub_00243DB0_gen(void);
+extern void nat_00243DB0(void);
+void sub_00243DB0(void) { nat_00243DB0(); }
+extern void sub_00244390_gen(void);
+extern void nat_00244390(void);
+void sub_00244390(void) { nat_00244390(); }
+extern void sub_0024C070_gen(void);
+extern void nat_0024C070(void);
+void sub_0024C070(void) { nat_0024C070(); }
+extern void sub_0024C680_gen(void);
+extern void nat_0024C680(void);
+void sub_0024C680(void) { nat_0024C680(); }
+extern void sub_0024C760_gen(void);
+extern void nat_0024C760(void);
+void sub_0024C760(void) { nat_0024C760(); }
+extern void sub_0024C900_gen(void);
+extern void nat_0024C900(void);
+void sub_0024C900(void) { nat_0024C900(); }
+extern void sub_0024CB70_gen(void);
+extern void nat_0024CB70(void);
+void sub_0024CB70(void) { nat_0024CB70(); }
+extern void sub_0024CF30_gen(void);
+extern void nat_0024CF30(void);
+void sub_0024CF30(void) { nat_0024CF30(); }
+extern void sub_0024D530_gen(void);
+extern void nat_0024D530(void);
+void sub_0024D530(void) { nat_0024D530(); }
+extern void sub_0024D750_gen(void);
+extern void nat_0024D750(void);
+void sub_0024D750(void) { nat_0024D750(); }
+extern void sub_0024D7B0_gen(void);
+extern void nat_0024D7B0(void);
+void sub_0024D7B0(void) { nat_0024D7B0(); }
+extern void sub_0024DDD0_gen(void);
+extern void nat_0024DDD0(void);
+void sub_0024DDD0(void) { nat_0024DDD0(); }
+extern void sub_0024E080_gen(void);
+extern void nat_0024E080(void);
+void sub_0024E080(void) { nat_0024E080(); }
+extern void sub_0024E140_gen(void);
+extern void nat_0024E140(void);
+void sub_0024E140(void) { nat_0024E140(); }
+extern void sub_0024E2A0_gen(void);
+extern void nat_0024E2A0(void);
+void sub_0024E2A0(void) { nat_0024E2A0(); }
+extern void sub_0024FCA0_gen(void);
+extern void nat_0024FCA0(void);
+void sub_0024FCA0(void) { nat_0024FCA0(); }
+extern void sub_00250550_gen(void);
+extern void nat_00250550(void);
+void sub_00250550(void) { nat_00250550(); }
+extern void sub_00250A50_gen(void);
+extern void nat_00250A50(void);
+void sub_00250A50(void) { nat_00250A50(); }
+extern void sub_00250BC0_gen(void);
+extern void nat_00250BC0(void);
+void sub_00250BC0(void) { nat_00250BC0(); }
+extern void sub_00256790_gen(void);
+extern void nat_00256790(void);
+void sub_00256790(void) { nat_00256790(); }
+extern void sub_003B7500_gen(void);
+extern void nat_003B7500(void);
+void sub_003B7500(void) { nat_003B7500(); }
+extern void sub_003B82C0_gen(void);
+extern void nat_003B82C0(void);
+void sub_003B82C0(void) { nat_003B82C0(); }
+extern void sub_003BACA0_gen(void);
+extern void nat_003BACA0(void);
+void sub_003BACA0(void) { nat_003BACA0(); }
+extern void sub_003BACE0_gen(void);
+extern void nat_003BACE0(void);
+void sub_003BACE0(void) { nat_003BACE0(); }
+extern void sub_003BAD40_gen(void);
+extern void nat_003BAD40(void);
+void sub_003BAD40(void) { nat_003BAD40(); }
+extern void sub_003BAD90_gen(void);
+extern void nat_003BAD90(void);
+void sub_003BAD90(void) { nat_003BAD90(); }
+extern void sub_003BADD0_gen(void);
+extern void nat_003BADD0(void);
+void sub_003BADD0(void) { nat_003BADD0(); }
+extern void sub_003BB080_gen(void);
+extern void nat_003BB080(void);
+void sub_003BB080(void) { nat_003BB080(); }
+extern void sub_003BB4A0_gen(void);
+extern void nat_003BB4A0(void);
+void sub_003BB4A0(void) { nat_003BB4A0(); }
+extern void sub_003BB4F0_gen(void);
+extern void nat_003BB4F0(void);
+void sub_003BB4F0(void) { nat_003BB4F0(); }
+extern void sub_003BB5D0_gen(void);
+extern void nat_003BB5D0(void);
+void sub_003BB5D0(void) { nat_003BB5D0(); }
+extern void sub_003BB970_gen(void);
+extern void nat_003BB970(void);
+void sub_003BB970(void) { nat_003BB970(); }
+extern void sub_003BD810_gen(void);
+extern void nat_003BD810(void);
+void sub_003BD810(void) { nat_003BD810(); }
+extern void sub_003C0290_gen(void);
+extern void nat_003C0290(void);
+void sub_003C0290(void) { nat_003C0290(); }
+/* END agent-managed:native-entries */

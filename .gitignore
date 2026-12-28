@@ -3,6 +3,7 @@
 /deps/
 /work/
 /out/
+/out-xp/
 # Never committed: the game's files, saves, console keys, logs
 *.xbe
 *.log
