@@ -3471,15 +3471,54 @@ void sub_0047E7E0(void)
  * call from Time_SelectFrameStep (returning to 0x00092D4F) is the frame step;
  * it is written to the tape's step file while recording and replaced by the
  * recorded step while a tape with steps plays. */
+/* How even the steps are that the title moves its world by. Even flips do not
+ * show it: a race at a 30 fps limit stuttered with steps of 96, 8, 3 and 25 ms
+ * behind pictures 33 ms apart. One line every 10 s of steps. */
+static void fz_step_note(float step)
+{
+    static float prev, sum, longest, shortest;
+    static unsigned n, uneven;
+
+    if (!n || step < shortest)
+        shortest = step;
+    if (step > longest)
+        longest = step;
+    if (prev > 0.0f && (step > 1.5f * prev || prev > 1.5f * step))
+        uneven++;
+    prev = step;
+    sum += step;
+    n++;
+    if (sum >= 10.0f) {
+        fprintf(stderr, "[FZ-STEP] %u steps in %.1f s: mean %.2f ms, shortest %.2f, longest %.2f,"
+                " %u differ by half or more from the one before\n",
+                n, sum, 1000.0f * sum / n, 1000.0f * shortest, 1000.0f * longest, uneven);
+        n = uneven = 0;
+        sum = longest = 0.0f;
+    }
+}
+
 extern void sub_0001A650_gen(void);
+extern int xbox_GuestCpuRelease(int kind, uint32_t where);                 /* kernel.h */
+extern void xbox_GuestCpuAcquire(void);
+extern int frame_cap_on(void);                                             /* frame_times.h */
+extern void frame_cap_title(void);
 void sub_0001A650(void)
 {
     int frame = MEM32(g_esp) == 0x00092D4Fu;
+    if (frame && frame_cap_on()) {
+        /* A frame limit is kept here, before the title reads the time its
+         * world moves by, so that every step is one period long. */
+        int held = xbox_GuestCpuRelease(0 /* XBOX_GUEST_CPU_KERNEL */, 159);
+        frame_cap_title();
+        if (held)
+            xbox_GuestCpuAcquire();
+    }
     if (g_ecx == FZ_PRESS_TIMER)        /* a frame that hung after its pad read */
         fz_repeat_gap();
     sub_0001A650_gen();
     if (!frame)
         return;
+    fz_step_note((float)g_fp_stack[g_fp_top]);
     if (fz_steps_out)
         fprintf(fz_steps_out, "%u %.9g\n", fz_pad_reads - fz_tape_read0, g_fp_stack[g_fp_top]);
     if (fz_steps_on) {
