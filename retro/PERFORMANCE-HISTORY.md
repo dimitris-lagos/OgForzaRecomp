@@ -325,6 +325,17 @@ the table above:
 | the same again | 29.8 | 14.8 | 9.1 | 8.3 | 33.6 / 54 / 103 / 121 | - |
 | 0.17.94, a frame that is early waits up to 10 ms | 30.1 | 16.2 | 9.7 | 7.0 | 33.3 / 51 / 74 / 142 | - |
 | the same again | 30.2 | 17.3 | 11.1 | 8.4 | 33.2 / 49 / 67 / 120 | - |
+| 0.17.95, one processor: pad looked at every 8 ms, process above normal | 32.2 | 17.2 | 8.7 | 7.4 | 31.1 / 46 / 74 / 135 | - |
+| the same again (a song started: 540 ms for the disk) | 30.9 | 12.4 | 4.2 | 1.9 | 32.4 / 53 / 86 / 540 | - |
+| 0.17.96, the same with a log line for each slow frame | 30.7 | 16.7 | 10.4 | 7.3 | 32.6 / 50 / 72 / 137 | - |
+| 0.17.97, songs start from memory, nothing is thrown off the card in the race | 30.7 | 16.4 | 9.7 | 8.2 | 32.6 / 50 / 74 / 123 | - |
+| the same again | 32.0 | 17.1 | 9.3 | 7.8 | 31.2 / 48 / 76 / 129 | - |
+| the same, third run | 32.1 | 17.5 | 8.2 | 7.6 | 31.1 / 48 / 59 / 131 | - |
+| 0.17.98, car paint and meshes stored faster, no waits for a mesh buffer | 32.0 | 17.5 | 8.5 | 7.9 | 31.3 / 46 / 72 / 127 | - |
+| the same again | 31.4 | 15.6 | 7.8 | 6.3 | 31.9 / 51 / 84 / 160 | - |
+| 0.17.99, the frame limit is held on the title's thread (no limit in this run) | 31.1 | 15.6 | 7.9 | 5.7 | 32.2 / 50 / 75 / 175 | - |
+| the same again | 31.2 | 15.6 | 7.3 | 5.4 | 32.0 / 49 / 74 / 187 | - |
+| the same, third run | 31.2 | 13.9 | 6.7 | 5.2 | 32.1 / 52 / 106 / 191 | - |
 
 (*) The replay's menu stayed open in these four: the race is then drawn smaller,
 between black bands and without the displays. They compare with each other, not
