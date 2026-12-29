@@ -1367,6 +1367,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         /* Saves stay inside the workspace (runs\saves, or RECOMP_SAVE_DIR: the
          * settings window's "Saves" folder), never in %LOCALAPPDATA%. */
         const char *gd = getenv("RECOMP_GAME_DIR");
+        /* A song that starts reads 64 KB inside the decoder's lock, and on an
+         * old hard disk the whole game waits for them (540 ms once): the start
+         * of every song stays in memory, 2.3 MB. "none" turns it off. */
+        if (!getenv("RECOMP_FILE_AHEAD"))
+            _putenv_s("RECOMP_FILE_AHEAD", "media\\Audio\\SoundTracks");
         xbox_path_init(gd && *gd ? gd : YOUR_GAME_DIR, "runs\\saves");
     }
 
