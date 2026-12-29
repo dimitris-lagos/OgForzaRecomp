@@ -321,6 +321,10 @@ the table above:
 | the same exe, textures and targets kept, again (*) | 30.6 | 13.0 | 7.9 | 7.4 | 32.6 / 60 / 101 / 135 | - |
 | 0.17.92, a car's paint in one product | 29.1 | 13.5 | 9.9 | 9.4 | 34.4 / 61 / 89 / 107 | - |
 | the same again | 29.0 | 14.0 | 9.5 | 7.4 | 34.5 / 60 / 79 / 135 | - |
+| 0.17.93, the mesh pool gives up what is drawn least | 29.8 | 14.2 | 8.1 | 7.4 | 33.6 / 54 / 105 / 136 | - |
+| the same again | 29.8 | 14.8 | 9.1 | 8.3 | 33.6 / 54 / 103 / 121 | - |
+| 0.17.94, a frame that is early waits up to 10 ms | 30.1 | 16.2 | 9.7 | 7.0 | 33.3 / 51 / 74 / 142 | - |
+| the same again | 30.2 | 17.3 | 11.1 | 8.4 | 33.2 / 49 / 67 / 120 | - |
 
 (*) The replay's menu stayed open in these four: the race is then drawn smaller,
 between black bands and without the displays. They compare with each other, not
