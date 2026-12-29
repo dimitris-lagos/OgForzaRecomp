@@ -834,7 +834,13 @@ static void fz_runtime_defaults(void)
     fz_default("RECOMP_PB_WALK", "dma");
     fz_default("RECOMP_PB_PIPELINE", "1");      /* 158 -> 167 fps on the replay benchmark */
     fz_default("RECOMP_VBLANK", "paced");
-    fz_default("RECOMP_FLIP_PACING", "1");
+    /* The hold keeps a flip for two vblanks, for a title that counts every
+     * frame as 1/30 s. One that measures its step needs no limit: there it
+     * only kept a PC that can draw 38 frames a second at 30. */
+    {
+        const char *step = getenv("FZ_TIME_STEP");
+        fz_default("RECOMP_FLIP_PACING", step && !strcmp(step, "measured") ? "0" : "1");
+    }
     fz_default("RECOMP_AC97_READY", "1");
     fz_default("RECOMP_NV2A_SWMETHOD", "1");
     fz_default("RECOMP_TITLE_KEVENTS", "1");
