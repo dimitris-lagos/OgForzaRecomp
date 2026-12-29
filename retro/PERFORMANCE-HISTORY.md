@@ -336,6 +336,7 @@ the table above:
 | 0.17.99, the frame limit is held on the title's thread (no limit in this run) | 31.1 | 15.6 | 7.9 | 5.7 | 32.2 / 50 / 75 / 175 | - |
 | the same again | 31.2 | 15.6 | 7.3 | 5.4 | 32.0 / 49 / 74 / 187 | - |
 | the same, third run | 31.2 | 13.9 | 6.7 | 5.2 | 32.1 / 52 / 106 / 191 | - |
+| 0.17.100, the title sleeps on a fence until it has passed | 30.5 | 18.5 | 8.1 | 7.8 | 32.8 / 44 / 56 / 128 | - |
 
 (*) The replay's menu stayed open in these four: the race is then drawn smaller,
 between black bands and without the displays. They compare with each other, not
