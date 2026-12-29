@@ -3591,14 +3591,15 @@ void sub_003BD550(void)
     static int on = -1;                /* FZ_SYNC_LOG=1: this report (diagnosis) */
 
     /* FZ_FENCE_SLEEP, for A/B: 0 spins as the title does, 1 sleeps only once
-     * the executor has walked the release, 2 is 1 keeping the guest CPU. */
+     * the executor has walked the release, 2 is 1 keeping the guest CPU, 3
+     * spins after 20 ms of sleep. */
     static int sleep_on = -1;
 
     if (on < 0) {
         const char *e = getenv("FZ_SYNC_LOG");
         on = e && atoi(e) > 0;
         e = getenv("FZ_FENCE_SLEEP");
-        sleep_on = e ? atoi(e) : 3;
+        sleep_on = e ? atoi(e) : 4;
     }
     /* The title spins on the semaphore word at the end of this function
      * (0x3BD687), about a quarter of its main thread's time in a race. When
@@ -3610,12 +3611,18 @@ void sub_003BD550(void)
      * does first (D3D_SetFence(0) when the target is the latest time). The
      * title's spin there held the only processor of a one-core PC for a whole
      * time slice, ~31 ms on Windows 10 and ~90 ms on XP, while the executor
-     * it waited for could not run: frames 100 ms late, two a second. */
+     * it waited for could not run: frames 100 ms late, two a second.
+     *
+     * One sleep ends after 20 ms, in case a wake was missed, and is taken up
+     * again until the fence has passed: a frame whose drawing takes longer
+     * than that must not bring the spin back, which keeps the drawing thread
+     * off the processor it needs to finish. After a second the title's own
+     * code runs, as without this. */
     if (sleep_on && fz_guest_ptr_ok(dev) && fz_guest_ptr_ok(MEM32(dev + 0x30))) {
         uint32_t c = MEM32(dev + 0x2C), s = MEM32(MEM32(dev + 0x30));
         const int behind = (uint32_t)(c - target) < (uint32_t)(c - s);
         int walked = behind && nv2a_pb_semaphore_walked(target);
-        if (behind && !walked && sleep_on == 3) {
+        if (behind && !walked && sleep_on >= 3) {
             if (target == c) {
                 const uint32_t sp = g_esp;
                 PUSH32(g_esp, 0);
@@ -3624,15 +3631,15 @@ void sub_003BD550(void)
                 g_esp = sp;
             }
         }
-        if (walked || (behind && sleep_on == 3)) {
+        if (walked || (behind && sleep_on >= 3)) {
             /* Let the guest CPU go for the sleep, as a kernel wait does
              * (KeWaitForSingleObject): the spin handed it over at its back
              * edge (xbox_GuestCpuSpinEdge in main.c). */
             int held = sleep_on != 2 ? xbox_GuestCpuRelease(0 /* XBOX_GUEST_CPU_KERNEL */, 159) : 0;
-            if (walked)
-                nv2a_pb_semaphore_wait(target, 20);
-            else
-                nv2a_pb_semaphore_wait_sent(target, 20);
+            int tries = sleep_on >= 4 ? 50 : 1;
+            while (tries-- > 0 && !(walked ? nv2a_pb_semaphore_wait(target, 20)
+                                           : nv2a_pb_semaphore_wait_sent(target, 20)))
+                ;
             if (held)
                 xbox_GuestCpuAcquire();
         }
