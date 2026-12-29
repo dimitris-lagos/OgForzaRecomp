@@ -3,6 +3,31 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.101 (29 December 2026)
+
+**Fewer slow frames on a PC with one processor (runtime forza-2026.12.29.2)**
+
+On the Athlon XP with a GeForce4 Ti 4200 the replay with 8 cars runs at 32.7
+frames per second against 29.1 and 29.0 for 0.17.92. The slowest 1 % of the
+frames run at 19.8 instead of 13.5 and 14.0. The longest frames are still there:
+128 ms in that replay. This holds what 0.17.93 to 0.17.101 changed; the rows of
+each are in [retro/PERFORMANCE-HISTORY.md](retro/PERFORMANCE-HISTORY.md).
+
+- **The game sleeps until the graphics have caught up.** It slept 20 ms at most
+  and then spun, which kept the drawing thread off the only processor.
+- **No hidden limit of 30 frames per second.** Each picture was kept for two
+  refreshes of the screen, also when the game measures its own time and needs no
+  such brake.
+- **A song that starts no longer stops the game.** The start of every song stays
+  in memory (2.3 MB). One such read from an old hard disk took 540 ms.
+- **The frame limit is kept where the game reads its clock**, so every step of the
+  world is as long as the last one.
+- **Frames come at even distances.** One that is early waits up to 10 ms.
+- **Direct3D 9: car paint and meshes reach the card faster**, and the pool of
+  meshes gives up what is drawn least, not what is oldest.
+- **The pad is looked at every 8 ms on a PC with one processor**, not every 2 ms,
+  and in full screen the program runs above the normal priority.
+
 ### 0.17.92 (29 December 2026)
 
 **Direct3D 9 (runtime forza-2026.12.29)**
