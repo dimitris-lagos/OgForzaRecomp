@@ -556,6 +556,13 @@ static int fz_short_view_limit;
  *   FZ_WORLD_CULL=<f>     the same test for the other views (the title: none)
  *   FZ_WORLD_NEAR=<m>     no FZ_WORLD_CULL up to this many metres, so that small
  *                         objects do not appear right in front of the car
+ *   FZ_WORLD_SIZE=<f>     instead of FZ_WORLD_CULL for all but the ground, by
+ *                         what a mesh shows and not by its sphere: drawn from
+ *                         where its size (track_cull.h) is this part of the
+ *                         distance to its nearest point, and always up to
+ *                         FZ_WORLD_NEAR from that point; what is outside the
+ *                         view by its box is left out, the ground too
+ *   FZ_WORLD_SIZE_SIGN=<f> the same limit for the signs of the track
  *   FZ_PROJ_SHADOWS=0     no RenderProjectedShadows (the soft shadow under a
  *                         car stays)
  *   FZ_TRACK_LAYERS=0     track meshes the title draws in several passes take
@@ -565,11 +572,12 @@ static int fz_short_view_limit;
  * 40% fewer draws a frame. Not here: LightBuffer off (the road turns white)
  * and a nearer CubemapFarPlane (no gain); Enable_Drivers off (small gain, and
  * the first restart of a replay stayed black far longer). */
-enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_LAYERS, FZ_D_NEAR, FZ_D_COUNT };
+enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_LAYERS, FZ_D_NEAR,
+       FZ_D_SIZE, FZ_D_SIZE_SIGN, FZ_D_COUNT };
 static const struct { const char *name; uint32_t va; char kind; } fz_detail[FZ_D_COUNT] = {
     { "FZ_CUBE_FACES", 0, 'n' }, { "FZ_CUBE_CULL", 0x00554908u, 'f' }, { "FZ_WORLD_CULL", 0, 'f' },
     { "FZ_PROJ_SHADOWS", 0x00534C38u, 'b' }, { "FZ_TRACK_LAYERS", 0x00553855u, 'b' },
-    { "FZ_WORLD_NEAR", 0, 'f' } };
+    { "FZ_WORLD_NEAR", 0, 'f' }, { "FZ_WORLD_SIZE", 0, 'f' }, { "FZ_WORLD_SIZE_SIGN", 0, 'f' } };
 static float fz_detail_value[FZ_D_COUNT];          /* below 0: the title's own */
 static float fz_world_near2;                       /* FZ_WORLD_NEAR squared, 0 without it */
 static void fz_detail_set(int k, float v)
@@ -744,6 +752,172 @@ static int fz_frustum_culls(uint32_t c, float r)
     return 0;
 }
 
+/* The boxes of the track's meshes (FZ_WORLD_SIZE), by the object record: read
+ * once from the vertices, when the mesh is loaded. A record is the mesh of the
+ * track file: +0 flags, +0xC where the indices begin behind the vertices, +0x10
+ * the resource of both, +0x12 the primitive, +0x14 the type. The resource's
+ * object ([entry+0x10]) has the D3D buffer at +8, its address at +0xC. */
+#define FZ_BOXES 32768u
+static track_box fz_box[FZ_BOXES];
+static uint32_t fz_box_key[2 * FZ_BOXES], fz_box_n, fz_box_gen = 0xFFFFFFFFu;
+static uint16_t fz_box_at[2 * FZ_BOXES];           /* 1 + its number; 0xFFFF: this object has none */
+static uint32_t fz_box_budget, fz_box_frame = 0xFFFFFFFFu, fz_box_none, fz_box_signs, fz_box_outside;
+static uint32_t fz_box_refused;                    /* times: an address not in guest memory */
+static uint32_t fz_track_gen;
+static uint32_t fz_frame_n;
+extern uint32_t g_xbox_contig_size;                /* the runtime's: bytes mapped at 0x80000000 */
+
+/* can n bytes at va be read: without a question to the system for each. That
+ * question for every mesh made slow frames on Windows XP (1.2 ms a mesh). */
+static int fz_track_mem_ok(uint32_t va, uint32_t n)
+{
+    return va >= 0x80000000u ? fz_guest_window_ok(va, n, g_xbox_contig_size) : fz_guest_small_ok(va, n);
+}
+
+/* The signs of the track: few, bright, beside the road, so that one appearing
+ * is seen at a size at which a bush is not. The names of the meshes tell them,
+ * and those are in memory only while the track loads: World_LoadSplines
+ * (0x8DAA0, thiscall on the world) is the last thing before they are released.
+ * [world+0x80] is the model {count, offset[], records}, [world+0xE8] the names
+ * {count, offset[], strings}. */
+#define FZ_SIGNS 2048u
+static uint32_t fz_sign[FZ_SIGNS], fz_sign_n;
+extern void sub_0008DAA0_gen(void);
+
+void sub_0008DAA0(void)
+{
+    uint32_t model = MEM32(g_ecx + 0x80), names = MEM32(g_ecx + 0xE8), i, n;
+
+    fz_sign_n = 0;
+    n = fz_track_mem_ok(model, 4) && fz_track_mem_ok(names, 4) && MEM32(model) == MEM32(names)
+        ? MEM32(model) : 0;
+    if (n > 65536u || !fz_track_mem_ok(model, 4 + 4 * n) || !fz_track_mem_ok(names, 4 + 4 * n))
+        n = 0;
+    for (i = 0; i < n && fz_sign_n < FZ_SIGNS; i++) {
+        uint32_t at = names + MEM32(names + 4 + 4 * i);
+        if (fz_track_mem_ok(at, 256) && track_name_is_sign((const char *)XBOX_PTR(at), 256))
+            fz_sign[fz_sign_n++] = model + MEM32(model + 4 + 4 * i);
+    }
+    fprintf(stderr, "[FZ-LOD] track names: %u meshes, %u signs (model %08X, names %08X)\n",
+            n, fz_sign_n, model, names);
+    sub_0008DAA0_gen();
+}
+
+static int fz_is_sign(uint32_t def)
+{
+    uint32_t i;
+    for (i = 0; i < fz_sign_n && fz_sign[i] != def; i++)
+        ;
+    return i < fz_sign_n;
+}
+
+/* bytes of a vertex by type; 0: no box (the cards turn to the camera, the
+ * animated and unknown types are left as they are) */
+static uint32_t fz_box_stride(uint32_t type)
+{
+    static const uint8_t stride[] = { 16, 20, 24, 28, 0, 0, 24, 20, 28, 32, 28, 24, 0, 24, 24, 20,
+                                      20, 0, 20, 0, 0, 0, 0, 0, 0, 20 };
+    return type < sizeof stride ? stride[type] : 0;
+}
+
+/* the box of an object of the near list, NULL without one: by the sphere then */
+static const track_box *fz_box_of(uint32_t obj)
+{
+    uint32_t def = MEM32(obj), h = (def * 2654435761u) >> 16, rm, e, res, v, id, stride, n;
+    float c[3];
+
+    if (fz_box_gen != fz_track_gen) {              /* another track: other records */
+        fz_box_gen = fz_track_gen;
+        memset(fz_box_key, 0, sizeof fz_box_key);
+        fz_box_n = fz_box_none = fz_box_signs = fz_box_refused = 0;
+    }
+    for (; fz_box_key[h]; h = (h + 1) & (2 * FZ_BOXES - 1))
+        if (fz_box_key[h] == def)
+            return fz_box_at[h] == 0xFFFFu ? NULL : &fz_box[fz_box_at[h] - 1];
+    if (fz_box_n + fz_box_none >= FZ_BOXES - 1)
+        return NULL;
+    if (fz_box_frame != fz_frame_n) {
+        fz_box_frame = fz_frame_n;
+        fz_box_budget = 4096;                      /* vertices a frame: a new track is no hitch */
+    }
+    stride = fz_box_stride(MEM8(def + 0x14));
+    n = stride ? MEM32(def + 0xC) / stride : 0;
+    /* no box: a loose object of the track (flag 23) moves, one without indices
+     * does not say how many vertices it has */
+    if (!n || n > 65536u || (MEM32(def) & 0x00800000u) || (MEM16(def + 0x12) & 0x10u))
+        goto none;
+    rm = MEM32(0x0059BB10u);
+    id = MEM16(def + 0x10);
+    if (!fz_box_budget || !fz_track_mem_ok(rm, 0x20) || id >= MEM16(rm + 0x1C))
+        return NULL;
+    if (n > fz_box_budget && fz_box_budget < 4096) /* a large one waits for a frame of its own */
+        return NULL;
+    e = MEM32(rm + 4) + id * 20u;
+    if (!fz_track_mem_ok(e, 20) || !(MEM8(e + 5) & 2u))   /* not loaded: asked again */
+        return NULL;
+    res = MEM32(e + 0x10);
+    /* not fz_guest_ptr_ok: on Windows XP the title's small blocks lie in the
+     * mirrors of the RAM, which it refuses */
+    v = fz_track_mem_ok(res, 0x10) ? MEM32(res + 0xC) : 0;
+    if (!v || !fz_track_mem_ok(v |= 0x80000000u, n * stride)) {
+        fz_box_refused++;                          /* asked again: it may be on its way */
+        return NULL;
+    }
+    fz_box_budget -= n < fz_box_budget ? n : fz_box_budget;
+    c[0] = MEMF(obj + 4);
+    c[1] = MEMF(obj + 8);
+    c[2] = MEMF(obj + 0xC);
+    if (!track_box_read(&fz_box[fz_box_n], (const unsigned char *)XBOX_PTR(v), n, stride, c, MEMF(obj + 0x10)))
+        goto none;
+    fz_box[fz_box_n].sign = fz_is_sign(def);
+    fz_box_signs += (uint32_t)fz_box[fz_box_n].sign;
+    fz_box_key[h] = def;
+    fz_box_at[h] = (uint16_t)++fz_box_n;
+    return &fz_box[fz_box_n - 1];
+none:
+    fz_box_key[h] = def;
+    fz_box_at[h] = 0xFFFFu;
+    fz_box_none++;
+    return NULL;
+}
+
+/* FZ_WORLD_SIZE: is an object left out, one whose sphere is in the view. The
+ * distance is that to its nearest point: walls and fences are up to 400 m long,
+ * and up to FZ_WORLD_NEAR all is drawn: a wall of tyres is hundreds of small
+ * pieces, each too small to be seen and all of them together not. */
+static int fz_size_culls(uint32_t obj, float d2, float r, int framed)
+{
+    uint32_t type = MEM8(MEM32(obj) + 0x14);
+    int card = type == 17 || type == 21 || type == 26;
+    int ground = type == 9 || type == 10 || type == 11 || type == 16;
+    const track_box *b = card ? NULL : fz_box_of(obj);
+
+    if (!MEM8(0x005DA3A1u)) {                      /* the reflections have the title's limit */
+        int out;
+        if (card) {
+            out = track_card_too_small(fz_detail_value[FZ_D_SIZE], fz_detail_value[FZ_D_NEAR], d2, r);
+        } else if (b && !ground) {
+            float at[3];
+            at[0] = MEMF(0x005DA2C0u);
+            at[1] = MEMF(0x005DA2C4u);
+            at[2] = MEMF(0x005DA2C8u);
+            out = track_too_small(fz_detail_value[b->sign ? FZ_D_SIZE_SIGN : FZ_D_SIZE], fz_world_near2,
+                                  track_box_near2(b, at), b->size);
+        } else {
+            out = track_too_small(fz_detail_value[FZ_D_CULL], fz_world_near2, d2, r);
+            if (out && !ground && fz_is_sign(MEM32(obj)))      /* a sign whose box is still to come */
+                out = track_too_small(fz_detail_value[FZ_D_SIZE_SIGN], fz_world_near2, d2, r);
+        }
+        if (out)
+            return 1;
+    }
+    if (b && framed && track_box_outside(b, (const volatile float *)XBOX_PTR(0x005DA250u + 0xECu), 6)) {
+        fz_box_outside++;
+        return 1;
+    }
+    return 0;
+}
+
 /* TrackObject_IsVisible (0x1D3AA0) in C: 1 draw, 0 not, -1 the lifted code
  * decides (a banded object, which takes the x87 square root; a visibility
  * method not known here). The same tests and float operations in the same
@@ -752,6 +926,7 @@ static int fz_vis_native(uint32_t obj)
 {
     float dx, dy, dz, d2, r;
     uint32_t def, rend, fn;
+    int framed;
 
     if (!(MEM8(obj + 0x14) & MEM8(0x005DA3B0u)))
         return 0;
@@ -767,10 +942,14 @@ static int fz_vis_native(uint32_t obj)
         t = t * d2;
         if (t > r * r)
             return 0;
-    } else if (track_too_small(fz_detail_value[FZ_D_CULL], fz_world_near2, d2, r)) {
+    } else if (fz_detail_value[FZ_D_SIZE] <= 0
+               && track_too_small(fz_detail_value[FZ_D_CULL], fz_world_near2, d2, r)) {
         return 0;
     }
-    if (MEM8(0x00534C3Au) && MEM8(0x005DA3A0u) && fz_frustum_culls(obj + 4, r))
+    framed = MEM8(0x00534C3Au) && MEM8(0x005DA3A0u);
+    if (framed && fz_frustum_culls(obj + 4, r))
+        return 0;
+    if (fz_detail_value[FZ_D_SIZE] > 0 && fz_size_culls(obj, d2, r, framed))
         return 0;
     if (MEM32(obj + 0x18) & 0x3C0u)        /* distance bands */
         return -1;
@@ -865,6 +1044,12 @@ static void fz_wl_report(long now)
                         " main view %u/%u, short view %u/%u (tests/drawn)\n",
                 fz_wl_tests, fz_wl_drawn, fz_wl_banded, fz_wl_banded_drawn, fz_wl_cullset,
                 fz_wl_view_tests[0], fz_wl_view_drawn[0], fz_wl_view_tests[1], fz_wl_view_drawn[1]);
+        if (fz_detail_value[FZ_D_SIZE] > 0)
+            fprintf(stderr, "[FZ-LOD] track boxes 10 s: %u meshes with one, %u of them signs (%u on"
+                            " the track), %u without (%u refused); %u times outside the view by it"
+                            " alone; system asked %u times\n",
+                    fz_box_n, fz_box_signs, fz_sign_n, fz_box_none, fz_box_refused, fz_box_outside,
+                    fz_guest_range_asked);
         if (fz_vis_mode == 3)
             fprintf(stderr, "[FZ-VIS] check 10 s: %u answers compared, %u differ\n",
                     fz_vis_checked, fz_vis_mismatch);
@@ -883,7 +1068,7 @@ static void fz_wl_report(long now)
     memset(fz_geo_pop, 0, sizeof fz_geo_pop);
     memset(fz_wl_view_tests, 0, sizeof fz_wl_view_tests);
     memset(fz_wl_view_drawn, 0, sizeof fz_wl_view_drawn);
-    fz_vis_checked = fz_vis_mismatch = 0;
+    fz_vis_checked = fz_vis_mismatch = fz_box_outside = 0;
     fz_wl_next = now + 10 * CLOCKS_PER_SEC;
     fz_wl_tests = fz_wl_drawn = fz_wl_banded = fz_wl_banded_drawn = fz_wl_cullset = 0;
 }
@@ -1559,7 +1744,7 @@ static void fz_xrm_ref(uint32_t id, int take)
 static void fz_hold_object_meshes(uint32_t world)
 {
     static int on = -1;
-    static uint32_t last_rm;
+    static uint32_t last_rm, last_gen;
     uint32_t w = MEM32(world + 0x20), rm = MEM32(0x0059BB10u), objs, cnt, ids, k, j;
     uint32_t size = MEM32(0x0058DC18u + 0x38), used = MEM32(0x0058DC18u + 0x3C);
     if (on < 0) {
@@ -1569,8 +1754,11 @@ static void fz_hold_object_meshes(uint32_t world)
     }
     if (!on || !fz_guest_ptr_ok(w) || !fz_guest_ptr_ok(rm))
         return;
-    if (rm != last_rm) {          /* another resource table: our references went with it */
+    if (rm != last_rm || last_gen != fz_track_gen) {
+        /* another resource table, or a new one at the same address: our
+         * references went with the old one */
         last_rm = rm;
+        last_gen = fz_track_gen;
         memset(fz_mesh_held, 0, sizeof fz_mesh_held);
         fz_mesh_nlist = 0;
     }

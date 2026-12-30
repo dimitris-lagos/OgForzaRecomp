@@ -3,6 +3,24 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.105 (30 December 2026)
+
+**Trees, walls and signs beside the road no longer pop in (Windows XP, same runtime)**
+
+On the Athlon XP with a GeForce4 Ti 4200 the replay of Alpine runs at 40.8 frames
+per second. With the settings of 0.17.101 it ran at 40.5, so what is new costs
+nothing that shows. The numbers are in
+[retro/PERFORMANCE-HISTORY.md](retro/PERFORMANCE-HISTORY.md).
+
+- **Up to 130 m every object of the track is drawn.** Beyond that an object is
+  left out by the size it shows and no longer by its radius, and signs are drawn
+  from farther away than the rest.
+- **The meshes of the zones around the car stay loaded**, seven either side. The
+  game loads them one zone ahead, so an object could be due and not there. This
+  takes a resource heap of 40 MB instead of 31.
+- `retro/scripts/run_forza_xp.cmd` sets all this. A value in the environment still
+  wins. In the PC version the new size limits are there and off.
+
 ### 0.17.101 (29 December 2026)
 
 **Fewer slow frames on a PC with one processor (runtime forza-2026.12.29.2)**

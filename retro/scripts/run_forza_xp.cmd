@@ -62,10 +62,16 @@ rem shadows. Empty a value for the console's own.
 set "FZ_CUBE_FACES=1"
 set "FZ_CUBE_CULL=0.2"
 rem Track objects: all of them up to 130 m, beyond that only those whose radius is at least
-rem 0.08 of their distance; the near list holds three more zones either side.
+rem 0.04 of their distance as they show (signs 0.0125; the ground 0.08 by its radius); the near
+rem list holds seven more zones either side, and the mesh of everything in it is kept loaded,
+rem which needs a resource heap of 40 MB (the console: 31).
 if not defined FZ_WORLD_CULL set "FZ_WORLD_CULL=0.08"
 if not defined FZ_WORLD_NEAR set "FZ_WORLD_NEAR=130"
-if not defined FZ_NEAR_ZONES set "FZ_NEAR_ZONES=3"
+if not defined FZ_NEAR_ZONES set "FZ_NEAR_ZONES=7"
+if not defined FZ_WORLD_SIZE set "FZ_WORLD_SIZE=0.04"
+if not defined FZ_WORLD_SIZE_SIGN set "FZ_WORLD_SIZE_SIGN=0.0125"
+if not defined FZ_HOLD_MESHES set "FZ_HOLD_MESHES=1"
+if not defined FZ_XRM_MB set "FZ_XRM_MB=40"
 set "FZ_LOD_SCALE=0.2"
 set "FZ_PROJ_SHADOWS=0"
 set "RECOMP_TEX_PACK="

@@ -369,3 +369,32 @@ Alpine replay, seconds 3 to 93 of the race, same exe, runs in this order:
 
 The former setting: `FZ_WORLD_CULL=0.06`, `FZ_WORLD_NEAR=0`, `FZ_NEAR_ZONES=0`
 in the environment.
+
+## 0.17.105: objects of the track no longer appear large (2026-12-30)
+
+Trees, walls and signs are drawn from the distance at which they show small, not
+from 130 m. The limit beyond 130 m goes by the size an object shows from the side
+the car sees (0.04 of its distance, signs 0.0125), no longer by its radius; the
+title's near list holds seven zones either side, and the mesh of everything in it
+stays loaded, in a resource heap of 40 MB (31 on the console).
+
+Alpine, objects that appear with more than 40 pixels: within 100 m 70 -> 12,
+within 60 m 37 -> 5, against 0.17.104 with five zones and no meshes held.
+
+Alpine replay, seconds 3 to 93 of the race, averages of runs:
+
+| Setting | Runs | frame ms mean | p99 ms | frames over 33.33 ms |
+|---|---|---|---|---|
+| before 0.17.102 (exes 0.17.101 to 0.17.104) | 13 | 24.70 | 37.7 | 113 |
+| 0.17.102, from the table above | 2 | 25.03 | 36.6 | 107 |
+| new (exe 0.17.104) | 4 | 24.64 | 36.6 | 105 |
+
+The difference is within the error of the measurement: it costs nothing that
+shows. 0.17.105 differs from 0.17.104 in one condition, checked when a track
+loads: the held meshes are forgotten at every load. New York loaded twice in one
+session: 10 MB of the heap free at least, nothing refused, the second load like
+the first (reference count 4, all meshes of the list held). No frame rate was
+measured on another track with the new setting.
+
+The setting of 0.17.102: `FZ_NEAR_ZONES=3`, `FZ_WORLD_SIZE=0`, `FZ_WORLD_SIZE_SIGN=0`,
+`FZ_HOLD_MESHES=0`, `FZ_XRM_MB=0` in the environment.
