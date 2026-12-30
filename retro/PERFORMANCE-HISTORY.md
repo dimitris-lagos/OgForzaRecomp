@@ -350,3 +350,22 @@ made it. With the whole picture the replay runs at 28.5 to 29.1 fps since
 two minutes (card and AGP together), with them given up 32 MB.
 Three runs of that series do not count: D14, the replay stood still; D18 and
 D19, two jobs ran on the PC at once.
+
+## 0.17.102: objects of the track near the car (2026-12-30)
+
+Tyre walls, booths and signs no longer appear close in front of the car: up to
+130 m every object of the track is drawn, beyond that only those whose radius is
+at least 0.08 of their distance (0.06 everywhere before). On Alpine 601 objects
+appeared in view within 100 m, now 20. Trees beyond 130 m come later than before.
+
+Alpine replay, seconds 3 to 93 of the race, same exe, runs in this order:
+
+| Run | frame ms mean | p99 ms | frames over 33.33 ms |
+|---|---|---|---|
+| former setting | 24.92 | 38.3 | 112 |
+| new setting | 25.05 | 36.7 | 101 |
+| new setting | 25.00 | 36.4 | 112 |
+| former setting | 24.65 | 36.4 | 103 |
+
+The former setting: `FZ_WORLD_CULL=0.06`, `FZ_WORLD_NEAR=0`, `FZ_NEAR_ZONES=0`
+in the environment.

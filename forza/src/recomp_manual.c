@@ -57,6 +57,7 @@ extern volatile uint64_t g_icall_count;
 #include "guest_range.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 #include "car_list.h"
+#include "track_cull.h"
 #include "quit_menu.h"
 #include "replay_capture.h"   /* FZ_REPLAY_CAPTURE */
 #include "nv2a_index_lists.h"
@@ -553,6 +554,8 @@ static int fz_short_view_limit;
  *   FZ_CUBE_CULL=<f>      CubemapBias (0.03125): objects whose radius over
  *                         their distance is below it are not in reflections
  *   FZ_WORLD_CULL=<f>     the same test for the other views (the title: none)
+ *   FZ_WORLD_NEAR=<m>     no FZ_WORLD_CULL up to this many metres, so that small
+ *                         objects do not appear right in front of the car
  *   FZ_PROJ_SHADOWS=0     no RenderProjectedShadows (the soft shadow under a
  *                         car stays)
  *   FZ_TRACK_LAYERS=0     track meshes the title draws in several passes take
@@ -562,11 +565,13 @@ static int fz_short_view_limit;
  * 40% fewer draws a frame. Not here: LightBuffer off (the road turns white)
  * and a nearer CubemapFarPlane (no gain); Enable_Drivers off (small gain, and
  * the first restart of a replay stayed black far longer). */
-enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_LAYERS, FZ_D_COUNT };
+enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_LAYERS, FZ_D_NEAR, FZ_D_COUNT };
 static const struct { const char *name; uint32_t va; char kind; } fz_detail[FZ_D_COUNT] = {
     { "FZ_CUBE_FACES", 0, 'n' }, { "FZ_CUBE_CULL", 0x00554908u, 'f' }, { "FZ_WORLD_CULL", 0, 'f' },
-    { "FZ_PROJ_SHADOWS", 0x00534C38u, 'b' }, { "FZ_TRACK_LAYERS", 0x00553855u, 'b' } };
+    { "FZ_PROJ_SHADOWS", 0x00534C38u, 'b' }, { "FZ_TRACK_LAYERS", 0x00553855u, 'b' },
+    { "FZ_WORLD_NEAR", 0, 'f' } };
 static float fz_detail_value[FZ_D_COUNT];          /* below 0: the title's own */
+static float fz_world_near2;                       /* FZ_WORLD_NEAR squared, 0 without it */
 static void fz_detail_set(int k, float v)
 {
     fz_detail_value[k] = v;
@@ -586,6 +591,8 @@ static void fz_detail_config(void)                 /* once, at the first race fr
         if (fz_detail_value[k] >= 0)
             fprintf(stderr, "[FZ-DETAIL] %s=%g\n", fz_detail[k].name, (double)fz_detail_value[k]);
     }
+    if (fz_detail_value[FZ_D_NEAR] > 0)
+        fz_world_near2 = fz_detail_value[FZ_D_NEAR] * fz_detail_value[FZ_D_NEAR];
 }
 
 extern void sub_001E16E0_gen(void);
@@ -760,8 +767,7 @@ static int fz_vis_native(uint32_t obj)
         t = t * d2;
         if (t > r * r)
             return 0;
-    } else if (fz_detail_value[FZ_D_CULL] > 0
-               && fz_detail_value[FZ_D_CULL] * fz_detail_value[FZ_D_CULL] * d2 > r * r) {
+    } else if (track_too_small(fz_detail_value[FZ_D_CULL], fz_world_near2, d2, r)) {
         return 0;
     }
     if (MEM8(0x00534C3Au) && MEM8(0x005DA3A0u) && fz_frustum_culls(obj + 4, r))

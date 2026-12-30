@@ -61,7 +61,11 @@ rem reflections a frame, stronger distance/size culling, simpler far cars, no pr
 rem shadows. Empty a value for the console's own.
 set "FZ_CUBE_FACES=1"
 set "FZ_CUBE_CULL=0.2"
-set "FZ_WORLD_CULL=0.06"
+rem Track objects: all of them up to 130 m, beyond that only those whose radius is at least
+rem 0.08 of their distance; the near list holds three more zones either side.
+if not defined FZ_WORLD_CULL set "FZ_WORLD_CULL=0.08"
+if not defined FZ_WORLD_NEAR set "FZ_WORLD_NEAR=130"
+if not defined FZ_NEAR_ZONES set "FZ_NEAR_ZONES=3"
 set "FZ_LOD_SCALE=0.2"
 set "FZ_PROJ_SHADOWS=0"
 set "RECOMP_TEX_PACK="

@@ -1037,6 +1037,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             static const char *const wcull_names[] = {
                 "All (original)", "Skip small distant ones (faster)", "Aggressive distance culling (fastest)" };
             static const char *const wcull_values[] = { "", "0.03", "0.06" };
+            static const char *const wnear_names[] = {
+                "As set above", "All within 130 m (less popping in)" };
+            static const char *const wnear_values[] = { "", "130" };
             static const char *const far_names[] = {
                 "Original", "Simpler sooner (faster)", "Simplest models sooner (fastest)" };
             static const char *const far_values[] = { "", "0.4", "0.2" };
@@ -1048,6 +1051,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                                               rcull_names, rcull_values, 3);
             recomp_launcher_add_title_setting("Small track objects", "world_cull", "FZ_WORLD_CULL",
                                               wcull_names, wcull_values, 3);
+            recomp_launcher_add_title_setting("Small track objects near the car", "world_near", "FZ_WORLD_NEAR",
+                                              wnear_names, wnear_values, 2);
             recomp_launcher_add_title_setting("Distant cars", "far_cars", "FZ_LOD_SCALE",
                                               far_names, far_values, 3);
             recomp_launcher_add_title_setting("Projected shadows", "proj_shadows", "FZ_PROJ_SHADOWS",
