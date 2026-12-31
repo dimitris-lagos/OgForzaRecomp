@@ -1242,6 +1242,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     recomp_log_async();
     recomp_exit_hook_add(flush_log);
     atexit(recomp_log_flush);
+#ifdef FZ_LIFT
+    fprintf(stderr, "[LIFT] %s\n", FZ_LIFT);
+#endif
     fz_runtime_after_settings();
     /* Sound engine DirectSound: nothing drives the APU, so it is not
      * brought up and its registers stay plain memory (no trap). */

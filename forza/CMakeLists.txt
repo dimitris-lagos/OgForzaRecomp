@@ -137,6 +137,13 @@ if(FORZA_QUIT_MENU_EXIT)
     target_compile_definitions(${PROJECT_NAME} PRIVATE FZ_QUIT_MENU_EXIT=1)
 endif()
 
+# Which lift this is (its passes and the start of a hash over the tree), for the run
+# log: says of a measurement what was measured.
+set(FORZA_LIFT "" CACHE STRING "Name of the lift in RECOMP_GEN_DIR, for the run log")
+if(FORZA_LIFT)
+    set_property(SOURCE src/main.c APPEND PROPERTY COMPILE_DEFINITIONS "FZ_LIFT=\"${FORZA_LIFT}\"")
+endif()
+
 # Include paths for generated recomp headers
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src

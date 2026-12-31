@@ -35,7 +35,7 @@ foreach(chunk IN LISTS chunks)
         string(FIND "${text}" "PUSH32(esp, 0x${from}u);" at)
         set(found FALSE)
         if(NOT at EQUAL -1)
-            string(SUBSTRING "${text}" ${at} 200 call)
+            string(SUBSTRING "${text}" ${at} 1000 call)     # its line, cut below; the saved registers make it long
             string(REGEX REPLACE "\n.*" "" call "${call}")
             string(SUBSTRING "${text}" 0 ${at} before)
             string(FIND "${before}" "\nvoid sub_" start REVERSE)
