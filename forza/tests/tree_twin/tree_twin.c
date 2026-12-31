@@ -66,7 +66,8 @@ volatile uint64_t g_icall_count;
 
 /* plant_faults.py: which fault is on, and how often its place was passed */
 int g_twin_fault;
-uint32_t g_twin_passed[16];
+uint32_t g_twin_differs[64];                      /* leaving it out would have changed a value */
+uint32_t g_twin_passed[64];
 
 typedef void (*guest_fn)(void);
 extern recomp_func_t recomp_lookup(uint32_t va);
@@ -641,9 +642,9 @@ int main(int argc, char **argv)
 #ifdef RECOMP_CALL_PROFILE
     list_seen("called", called);
 #endif
-    for (i = 0; i < 16; i++)
+    for (i = 0; i < 64; i++)
         if (g_twin_passed[i])
-            fprintf(out, "fault %d passed %u times\n", i, g_twin_passed[i]);
+            fprintf(out, "fault %d passed %u times, %u with another value\n", i, g_twin_passed[i], g_twin_differs[i]);
     fprintf(out, "end\n");
     if (fclose(out))
         die("cannot write ", to);

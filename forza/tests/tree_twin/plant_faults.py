@@ -4,14 +4,15 @@ A copy of a lifted tree with places a wrong pass would have broken, each behind 
   plant_faults.py --gen <tree> --out <new folder> <function>:<call or label>:<statement>...
 
 The places are numbered from 1. Fault N leaves the statement out:
-"{ g_twin_passed[N]++; if (g_twin_fault != N) { <statement> } }". tree_twin.c has both
-variables, sets the first with --fault N and prints how often a place was passed: a fault
-that is not found counts only when its place was passed. With --fault 0 the copy does what
+"{ g_twin_passed[N]++; g_twin_differs[N] += (a) != (b); if (g_twin_fault != N) { a = b; } }".
+tree_twin.c has the variables, sets the fault with --fault N and prints how often a place was
+passed, and how often with another value in it than the one the statement writes: a fault that
+is not found counts only when leaving the statement out changed a value. With --fault 0 the copy does what
 the tree does.
 
 <function> is a guest address. <call or label> is what the line holds, for example the
 return address "0x000B26C1u" of a call, or "goto loc_000B24FF". <statement> is the
-statement on that line, without its semicolon. Both together must fit exactly one place.
+assignment on that line, without its semicolon. Both together must fit exactly one place.
 """
 import argparse
 import os
@@ -19,24 +20,27 @@ import re
 import shutil
 import sys
 
-DECLARE = "extern int g_twin_fault;\nextern uint32_t g_twin_passed[16];\n"
+DECLARE = "extern int g_twin_fault;\nextern uint32_t g_twin_passed[64], g_twin_differs[64];\n"
 
 
 def plant(text, function, line_with, statement, number):
     """-> text with the one statement behind its switch"""
+    if "void sub_" + function not in text:                       # a search with ^ takes a second a file
+        return None
     start = re.search(r"^void sub_%s(?:_gen)?\(void\)\n\{\n" % function, text, re.M)
     if not start:
         return None
     end = text.index("\n}\n", start.end())
     body = text[start.end():end].split("\n")
     # after a brace or a semicolon only: behind an if without braces the switch would change the program
-    place = re.compile(r"(^\s*|[;{]\s*)(%s;)" % re.escape(statement))
+    place = re.compile(r"(^\s*|[;{}]\s*)(%s;)" % re.escape(statement))
     found = [(i, m) for i, line in enumerate(body) if line_with in line for m in place.finditer(line)]
     if len(found) != 1:
         raise SystemExit("plant_faults.py: %d places for %s:%s:%s" % (len(found), function, line_with, statement))
     i, m = found[0]
-    body[i] = "%s{ g_twin_passed[%d]++; if (g_twin_fault != %d) { %s } }%s" % (
-        body[i][:m.start(2)], number, number, m.group(2), body[i][m.end(2):])
+    left, _, right = statement.partition(" = ")
+    body[i] = "%s{ g_twin_passed[%d]++; g_twin_differs[%d] += (%s) != (%s); if (g_twin_fault != %d) { %s } }%s" % (
+        body[i][:m.start(2)], number, number, left, right, number, m.group(2), body[i][m.end(2):])
     return text[:start.end()] + "\n".join(body) + text[end:]
 
 
@@ -48,8 +52,8 @@ def main():
     args = ap.parse_args()
     if os.path.exists(args.out):
         raise SystemExit("plant_faults.py: %s exists" % args.out)
-    if len(args.places) > 15:
-        raise SystemExit("plant_faults.py: 15 places at most")
+    if len(args.places) > 63:
+        raise SystemExit("plant_faults.py: 63 places at most")
     files = sorted(n for n in os.listdir(args.gen) if re.fullmatch(r"recomp_\d+\.c", n))
     texts = {}
     for n in files:
