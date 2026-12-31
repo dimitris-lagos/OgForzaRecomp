@@ -52,7 +52,7 @@ If a step fails, it says which one and where its log is
 | `--skip-pipeline` | rebuild without translating the code again |
 | `--any-xbe` | build from a different `default.xbe` (it will almost certainly not run) |
 | `--gp-recording <file>` | less CPU for the audio effects (section 5) |
-| `--profile <file>` or `none` | another profile (a zip with `forza.pgd`), or none. The script downloads ours: it arranges the program by how often each function ran, for 5 to 10% more frames per second. It is used only after section 5 and with compiler 14.29.30133 of Visual Studio 2019 |
+| `--profile <file>` or `none` | another profile (a zip with `forza.pgd`), or none. The script downloads ours: it arranges the program by how often each function ran, for 7 to 10% more frames per second on Direct3D 11. It is used only after section 5 and with compiler 14.29.30133 of Visual Studio 2019 |
 | `--xp` | the 32-bit program for Windows XP instead (section 6) |
 
 ## 3. Play
