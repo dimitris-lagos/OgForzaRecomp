@@ -271,17 +271,28 @@ def pipeline(xbe, out, pydir, xp=False):
                          str(PROJECT / ("mmio_functions_addrmask.json" if xp else "mmio_functions.json")),
                          "--back-edge-yield"]),
     ]
+    leaf = PROJECT / "src" / "recomp_leaf.h"
+    see = ["--image", str(xbe), "--manual"] + sorted(
+        glob.glob(str(PROJECT / "src" / "*.c")) + glob.glob(str(PROJECT / "src" / "native" / "*.c")))
     if xp:
         # What a processor with SSE1 alone and few registers gains by: the
         # title's floating point in host registers, then dead registers out.
-        leaf = str(PROJECT / "src" / "recomp_leaf.h")
-        manual = sorted(glob.glob(str(PROJECT / "src" / "*.c")) + glob.glob(str(PROJECT / "src" / "native" / "*.c")))
-        see = ["--no-sse-through-pointers", "--image", str(xbe), "--manual"] + manual
+        see = ["--no-sse-through-pointers"] + see
         steps += [
             ("host_sse", py + ["tools.recomp.host_sse", "--gen", str(gen), "--out", str(out / "gen")]),
-            ("x87_locals", py + ["tools.recomp.x87_locals", "--gen", str(out / "gen"), "--leaf", leaf]),
+            ("x87_locals", py + ["tools.recomp.x87_locals", "--gen", str(out / "gen"), "--leaf", str(leaf)]),
             ("sse_forms", py + ["tools.recomp.sse_forms", "--gen", str(out / "gen")] + see),
             ("liveness", py + ["tools.recomp.reg_liveness", "--gen", str(out / "gen")] + see),
+        ]
+    else:
+        # Measured on the PC: 7% more frames at Tokyo. host_sse on top made
+        # Tokyo slower again.
+        pc_leaf = out / "leaves" / leaf.name
+        pc_leaf.parent.mkdir(exist_ok=True)
+        pc_leaf.write_bytes(pc_leaves(leaf.read_text(encoding="utf-8"), host_sse=False).encode("utf-8"))
+        steps += [
+            ("x87_locals", py + ["tools.recomp.x87_locals", "--gen", str(gen), "--leaf", str(pc_leaf)]),
+            ("liveness", py + ["tools.recomp.reg_liveness", "--gen", str(gen)] + see),
         ]
     for d in {gen, out / "gen"}:
         if d.exists():
