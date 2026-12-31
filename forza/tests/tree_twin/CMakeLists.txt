@@ -1,0 +1,42 @@
+# Two lifted trees on the memory of a race: does a late pass of the lifter change
+# what a step of the simulation leaves? One program per tree (tree_twin.c), built
+# with the game's own options; compare.py runs two of them and compares.
+#
+#   cmake -S forza/tests/tree_twin -B <build> -A x64 -D TWIN_GEN=<lifted tree>
+#         -D XBOXRECOMP_DIR=<runtime> [-D TWIN_CALLS=ON]
+#   cmake --build <build> --config Release
+#   py -3 compare.py --a <base build> --b <build> --xbe <default.xbe> --out <folder> <captures>
+#
+# A folder is configured for one tree; another tree gets another folder.
+cmake_minimum_required(VERSION 3.20)
+project(forza_tree_twin C)
+
+set(TWIN_GEN "" CACHE PATH "Tree of lifted C, after --reg-cache at least (required)")
+option(TWIN_CALLS "Count every call of a lifted function (RECOMP_CALL_PROFILE)" OFF)
+set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../xboxrecomp" CACHE PATH "xboxrecomp checkout")
+if(NOT TWIN_GEN OR NOT EXISTS "${TWIN_GEN}/recomp_funcs.h")
+    message(FATAL_ERROR "TWIN_GEN must name a tree of lifted C (recomp_funcs.h not found)")
+endif()
+if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "x64 and MSVC only (configure with -A x64); the 32-bit build has tests/tree_replay")
+endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+file(GLOB LIFTED CONFIGURE_DEPENDS "${TWIN_GEN}/recomp_*.c")
+set(GLUE ${CMAKE_CURRENT_BINARY_DIR}/glue.c)
+set(MAKE_GLUE ${CMAKE_CURRENT_SOURCE_DIR}/../tree_replay/make_glue.py)
+add_custom_command(OUTPUT ${GLUE}
+    COMMAND Python3::Interpreter ${MAKE_GLUE} --gen ${TWIN_GEN} --out-glue ${GLUE} --hooks-stop
+    DEPENDS ${MAKE_GLUE} ${LIFTED} VERBATIM)
+
+add_executable(tree_twin tree_twin.c ${GLUE} ${LIFTED})
+target_include_directories(tree_twin PRIVATE ${TWIN_GEN} ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
+# As in forza/CMakeLists.txt with FORZA_LTCG.
+target_compile_definitions(tree_twin PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(tree_twin PRIVATE /w /bigobj /MP4 /GL /GS-)
+target_link_options(tree_twin PRIVATE /LTCG /INCREMENTAL:NO /LARGEADDRESSAWARE /DYNAMICBASE:NO /MAP /Brepro /STACK:67108864)
+if(TWIN_CALLS)
+    target_compile_definitions(tree_twin PRIVATE RECOMP_CALL_PROFILE)
+endif()
