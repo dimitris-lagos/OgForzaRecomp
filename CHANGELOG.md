@@ -3,6 +3,24 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### Next version
+
+**The settings are in the game too**
+
+- **PC Settings** is in the Options menu above Credits, and stands above Quit Game
+  in the pause menu of a race. It opens the settings of the start window over the
+  picture, a page for each kind. `forza/tests/pc_settings` covers the entry, the
+  pad and the restart.
+- **Most settings of the game change at once**: the detail of cars and track,
+  reflections, distant objects, shadows, sound distance, DirectSound effects, the
+  frame rate's time step and the logs. `forza/tests/dsound_mix` covers effects
+  switched while sounds play.
+- **The sound engine and the track textures need a new start.** The menu offers it.
+  From the Options menu the profile is saved first, and without a good save the game
+  goes on. From a paused race nothing is saved.
+- **New defaults**: high detail for cars and track, full track textures, the Xbox's
+  own sound chip, no logs.
+
 ### 0.17.105 (30 December 2026)
 
 **Trees, walls and signs beside the road no longer pop in (Windows XP, same runtime)**

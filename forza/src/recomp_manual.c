@@ -58,7 +58,10 @@ extern volatile uint64_t g_icall_count;
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 #include "car_list.h"
 #include "track_cull.h"
+#include "title_value.h"
+#include "recomp_settings.h"
 #include "quit_menu.h"
+#include "pc_settings_menu.h"
 #include "replay_capture.h"   /* FZ_REPLAY_CAPTURE */
 #include "nv2a_index_lists.h"
 
@@ -491,35 +494,55 @@ void sub_00268B30(void)
  * (knowledge/annotations/game.timing.json): 0 a step from vblanks elapsed,
  * 2 a fixed 1/60 s step, 3 the measured time since the last frame (the TSC at
  * the console's 733 MHz, which the runtime models). FZ_TIME_STEP picks one
- * after setup: measured (3), vblank (0), 60 (2); unset keeps the title's 1.
+ * after setup: measured (3), vblank (0), 60 (2). Unset, the frame rate setting
+ * decides, also while the game runs (fz_settings_again): measured for an
+ * unlocked one, the title's own 1 otherwise.
  * The startup settings (0x0030B7C0) set the mode too, from a frame-rate
  * setting (30 -> 1), so both are wrapped.
  * For a frame rate above 30 run with RECOMP_FLIP_PACING=0. */
 #define FZ_TIME_STEP_MODE_VA 0x0051835Cu
 
+#define FZ_AUDIO_SUBSTEPS_VA 0x005755F8u     /* sub_0001A9F0 */
+extern int recomp_launcher_unlocked(void);   /* src/video/launcher.h */
+static uint32_t fz_time_step_own;            /* the title's choice, once it made one */
+static int fz_time_step_known;
+
 static void fz_time_step_apply(const char *who)
 {
-    static int mode = -2;
+    static int forced = -2;                  /* FZ_TIME_STEP; -1: not set */
+    uint32_t now = MEM32(FZ_TIME_STEP_MODE_VA), want;
 
-    if (mode == -2) {
+    if (forced == -2) {
         const char *e = getenv("FZ_TIME_STEP");
-        mode = -1;
-        if (e && !strcmp(e, "measured")) mode = 3;
-        else if (e && !strcmp(e, "vblank")) mode = 0;
-        else if (e && !strcmp(e, "60")) mode = 2;
+        forced = -1;
+        if (e && !strcmp(e, "measured")) forced = 3;
+        else if (e && !strcmp(e, "vblank")) forced = 0;
+        else if (e && !strcmp(e, "60")) forced = 2;
+        else if (e && *e) forced = -3;       /* any other: the title's */
     }
-    if (mode < 0)
+    want = forced >= 0 ? (uint32_t)forced
+         : forced == -1 && recomp_launcher_unlocked() ? 3u : fz_time_step_own;
+    if (want == now)
         return;
-    fprintf(stderr, "[FZ] frame step mode %u -> %d after %s\n",
-            MEM32(FZ_TIME_STEP_MODE_VA), mode, who);
-    MEM32(FZ_TIME_STEP_MODE_VA) = (uint32_t)mode;
+    fprintf(stderr, "[FZ] frame step mode %u -> %u after %s\n", now, want, who);
+    MEM32(FZ_TIME_STEP_MODE_VA) = want;
+    if (now == 3)
+        MEM32(FZ_AUDIO_SUBSTEPS_VA) = 10;    /* the title's; sub_0001A9F0 changed it */
+}
+
+/* The title has just chosen a mode. */
+static void fz_time_step_chosen(const char *who)
+{
+    fz_time_step_own = MEM32(FZ_TIME_STEP_MODE_VA);
+    fz_time_step_known = 1;
+    fz_time_step_apply(who);
 }
 
 extern void sub_0022BFC0_gen(void);
 void sub_0022BFC0(void)
 {
     sub_0022BFC0_gen();
-    fz_time_step_apply("race setup");
+    fz_time_step_chosen("race setup");
 }
 
 /* Track objects' draw distance. The visibility test of a track object
@@ -571,7 +594,9 @@ static int fz_short_view_limit;
  * Measured with eight cars on track: all of them with FZ_LOD_SCALE=0.4, about
  * 40% fewer draws a frame. Not here: LightBuffer off (the road turns white)
  * and a nearer CubemapFarPlane (no gain); Enable_Drivers off (small gain, and
- * the first restart of a replay stayed black far longer). */
+ * the first restart of a replay stayed black far longer).
+ * Read again when the settings change; one that is no longer set puts back what
+ * the title had. */
 enum { FZ_D_FACES, FZ_D_CUBECULL, FZ_D_CULL, FZ_D_PROJ, FZ_D_LAYERS, FZ_D_NEAR,
        FZ_D_SIZE, FZ_D_SIZE_SIGN, FZ_D_COUNT };
 static const struct { const char *name; uint32_t va; char kind; } fz_detail[FZ_D_COUNT] = {
@@ -580,27 +605,39 @@ static const struct { const char *name; uint32_t va; char kind; } fz_detail[FZ_D
     { "FZ_WORLD_NEAR", 0, 'f' }, { "FZ_WORLD_SIZE", 0, 'f' }, { "FZ_WORLD_SIZE_SIGN", 0, 'f' } };
 static float fz_detail_value[FZ_D_COUNT];          /* below 0: the title's own */
 static float fz_world_near2;                       /* FZ_WORLD_NEAR squared, 0 without it */
+static title_value fz_detail_own[FZ_D_COUNT];      /* the title's, while ours is there */
+static title_value fz_band_own;                    /* the first distance band (0x5545E4) */
+static int fz_detail_read;                         /* 0: at the next race frame */
 static void fz_detail_set(int k, float v)
 {
+    uint32_t bits = v > 0;
     fz_detail_value[k] = v;
-    if (v < 0 || !fz_detail[k].va)
+    if (!fz_detail[k].va)
         return;
-    if (fz_detail[k].kind == 'f')
-        MEMF(fz_detail[k].va) = v;
-    else
-        MEM8(fz_detail[k].va) = v > 0;
+    if (fz_detail[k].kind == 'f') {
+        memcpy(&bits, &v, sizeof bits);
+        MEM32(fz_detail[k].va) = title_value_over(&fz_detail_own[k], v >= 0, bits, MEM32(fz_detail[k].va));
+    } else
+        MEM8(fz_detail[k].va) = (uint8_t)title_value_over(&fz_detail_own[k], v >= 0, bits, MEM8(fz_detail[k].va));
 }
-static void fz_detail_config(void)                 /* once, at the first race frame */
+static void fz_detail_config(void)
 {
+    static int before;
     int k;
     for (k = 0; k < FZ_D_COUNT; k++) {
         const char *e = getenv(fz_detail[k].name);
-        fz_detail_set(k, e && *e ? (float)atof(e) : -1.0f);
-        if (fz_detail_value[k] >= 0)
-            fprintf(stderr, "[FZ-DETAIL] %s=%g\n", fz_detail[k].name, (double)fz_detail_value[k]);
+        const float v = e && *e ? (float)atof(e) : -1.0f, was = fz_detail_value[k];
+        fz_detail_set(k, v);
+        if (before ? v != was : v >= 0) {
+            if (v >= 0)
+                fprintf(stderr, "[FZ-DETAIL] %s=%g\n", fz_detail[k].name, (double)v);
+            else
+                fprintf(stderr, "[FZ-DETAIL] %s: the title's own\n", fz_detail[k].name);
+        }
     }
-    if (fz_detail_value[FZ_D_NEAR] > 0)
-        fz_world_near2 = fz_detail_value[FZ_D_NEAR] * fz_detail_value[FZ_D_NEAR];
+    before = 1;
+    fz_world_near2 = fz_detail_value[FZ_D_NEAR] > 0
+                   ? fz_detail_value[FZ_D_NEAR] * fz_detail_value[FZ_D_NEAR] : 0.0f;
 }
 
 extern void sub_001E16E0_gen(void);
@@ -608,9 +645,15 @@ void sub_001E16E0(void)
 {
     /* From CCubeMap's update (sub_001C4150, the map in esi), which chose this
      * frame's faces by the method at +4 before this call: the next frame's. */
-    if (MEM32(g_esp) == 0x001C4232u && fz_detail_value[FZ_D_FACES] >= 1) {
+    if (MEM32(g_esp) == 0x001C4232u) {
+        static uint32_t map;           /* the one whose method is ours */
+        static title_value own;
         int n = (int)fz_detail_value[FZ_D_FACES];
-        MEM32(g_esi + 4) = n == 1 ? 4 : n == 2 ? 3 : 1;
+        if (map != g_esi) {
+            map = g_esi;
+            own.ours = 0;
+        }
+        MEM32(g_esi + 4) = title_value_over(&own, n >= 1, n == 1 ? 4u : n == 2 ? 3u : 1u, MEM32(g_esi + 4));
         if (n == 1) {
             /* Method 4 draws the face with the greatest age (+0x10), but no
              * code resets an age, so it would draw one face for ever. */
@@ -632,7 +675,7 @@ void sub_001E16E0(void)
                 fz_world_high ? "no draw distance, nearest distance band everywhere"
                               : "the title's draw distance and bands",
                 fz_world_high && fz_short_view_limit ? " (main view; the short view keeps its own)" : "");
-        if (fz_world_high) {
+        {
             /* The distance bands (limits 0x5545E4: 10, 20, 30, read only by
              * sub_001D3AA0): a first limit no distance reaches puts every
              * banded object in the nearest band, so an object with a detailed
@@ -641,7 +684,7 @@ void sub_001E16E0(void)
             float big = 1e30f;
             uint32_t bits;
             memcpy(&bits, &big, sizeof bits);
-            MEM32(0x005545E4u) = bits;
+            MEM32(0x005545E4u) = title_value_over(&fz_band_own, fz_world_high, bits, MEM32(0x005545E4u));
         }
     }
     if (fz_lod_log > 0) {
@@ -1507,17 +1550,18 @@ static uint32_t fz_tex_held_n, fz_tex_held_rm, fz_tex_held_gen;
 static uint32_t fz_track_gen;
 static uint32_t fz_near_gen;      /* the near list refilled (a zone change) or reallocated */
 
+static int fz_hold_textures = -1;
 static void fz_hold_drawn_texture(uint32_t id, uint32_t e)
 {
-    static int on = -1;
     uint32_t rm = MEM32(0x0059BB10u);
     uint32_t size = MEM32(0x0058DC18u + 0x38), used = MEM32(0x0058DC18u + 0x3C);
-    if (on < 0) {
+    if (fz_hold_textures < 0) {
         const char *t = getenv("FZ_HOLD_TEXTURES"), *h = getenv("FZ_WORLD_LOD");
-        on = t ? atoi(t) > 0 : (h && !_stricmp(h, "high"));
-        fprintf(stderr, "[FZ-XRM] textures drawn without a zone reference held: %s\n", on ? "on" : "off");
+        fz_hold_textures = t ? atoi(t) > 0 : (h && !_stricmp(h, "high"));
+        fprintf(stderr, "[FZ-XRM] textures drawn without a zone reference held: %s\n",
+                fz_hold_textures ? "on" : "off");
     }
-    if (!on || !e)
+    if (!fz_hold_textures || !e)
         return;
     if (rm != fz_tex_held_rm || fz_tex_held_gen != fz_track_gen) {
         /* another track or resource table: our references went with it */
@@ -1536,6 +1580,26 @@ static void fz_hold_drawn_texture(uint32_t id, uint32_t e)
     if (fz_tex_held_n <= 3 || !(fz_tex_held_n & 63))
         fprintf(stderr, "[FZ-XRM] held %u drawn textures no zone references (id %u, %u bytes)\n",
                 fz_tex_held_n, id, MEM32(e + 0xC));
+}
+
+/* Switched off while the game runs (once a frame): the references go back. */
+static void fz_drop_drawn_textures(void)
+{
+    uint32_t rm = MEM32(0x0059BB10u), id, ids;
+    if (fz_hold_textures || !fz_tex_held_n)
+        return;
+    if (rm == fz_tex_held_rm && fz_tex_held_gen == fz_track_gen && fz_guest_ptr_ok(rm)) {
+        ids = MEM16(rm + 0x1C);
+        for (id = 0; id < ids; id++) {
+            uint32_t e = MEM32(rm + 4) + id * 20u;
+            /* never below zero: an unload-all (count 0) may have taken ours */
+            if (fz_tex_held[id] && (MEM32(rm + 4) == fz_refs_tab ? fz_ref_get(id, e) : MEM8(e + 4)))
+                fz_xrm_ref(id, 0);
+        }
+        fprintf(stderr, "[FZ-XRM] %u held textures let go\n", fz_tex_held_n);
+    }
+    memset(fz_tex_held, 0, sizeof fz_tex_held);
+    fz_tex_held_n = 0;
 }
 
 extern void sub_001BA710_gen(void);
@@ -1582,16 +1646,16 @@ static float fz_memf(uint32_t va)
     return f;
 }
 
+static int fz_agc_log = -1;
 static void fz_agc_tick(long now)
 {
-    static int on = -1;
     float g1, sum;
-    if (on < 0)
+    if (fz_agc_log < 0)
     {
         const char *e = getenv("FZ_AGC_LOG");
-        on = e && *e && *e != '0';
+        fz_agc_log = e && *e && *e != '0';
     }
-    if (!on)
+    if (!fz_agc_log)
         return;
     g1 = fz_memf(0x575470u);
     sum = fz_memf(0x57560Cu);
@@ -1741,18 +1805,19 @@ static void fz_xrm_ref(uint32_t id, int take)
     g_ebp = bp; g_seh_ebp = sbp;
 }
 
+static int fz_hold_meshes = -1;
 static void fz_hold_object_meshes(uint32_t world)
 {
-    static int on = -1;
     static uint32_t last_rm, last_gen;
     uint32_t w = MEM32(world + 0x20), rm = MEM32(0x0059BB10u), objs, cnt, ids, k, j;
     uint32_t size = MEM32(0x0058DC18u + 0x38), used = MEM32(0x0058DC18u + 0x3C);
-    if (on < 0) {
+    if (fz_hold_meshes < 0) {
         const char *e = getenv("FZ_HOLD_MESHES"), *h = getenv("FZ_WORLD_LOD");
-        on = e ? atoi(e) > 0 : (h && !_stricmp(h, "high"));
-        fprintf(stderr, "[FZ-LOD] track object meshes held while near: %s\n", on ? "on" : "off");
+        fz_hold_meshes = e ? atoi(e) > 0 : (h && !_stricmp(h, "high"));
+        fprintf(stderr, "[FZ-LOD] track object meshes held while near: %s\n", fz_hold_meshes ? "on" : "off");
     }
-    if (!on || !fz_guest_ptr_ok(w) || !fz_guest_ptr_ok(rm))
+    /* switched off while the game runs: once more, as with an empty list */
+    if ((!fz_hold_meshes && !fz_mesh_nlist) || !fz_guest_ptr_ok(w) || !fz_guest_ptr_ok(rm))
         return;
     if (rm != last_rm || last_gen != fz_track_gen) {
         /* another resource table, or a new one at the same address: our
@@ -1763,7 +1828,7 @@ static void fz_hold_object_meshes(uint32_t world)
         fz_mesh_nlist = 0;
     }
     objs = MEM32(w + 0x21C);
-    cnt = MEM32(w + 0x220);
+    cnt = fz_hold_meshes ? MEM32(w + 0x220) : 0;
     ids = MEM16(rm + 0x1C);
     if (!fz_guest_ptr_ok(objs) || cnt > 65536u)
         return;
@@ -1934,6 +1999,7 @@ void sub_001D57F0(void)
     fz_track_gen++;
     fz_near_gen++;
     k = (uint32_t)fz_near_zones_get();
+    fz_near_cap = 0;                   /* this list has the title's capacity so far */
     if (!k || !fz_guest_ptr_ok(w))
         return;
     {
@@ -2045,8 +2111,10 @@ static void fz_frame_tick(void)
     long now = (long)clock();
 
     fz_now = now;
-    if (!fz_frame_n)
+    if (!fz_detail_read) {
+        fz_detail_read = 1;
         fz_detail_config();
+    }
     fz_frame_n++;
     if (fz_alt_any) {
         alt_frames++;
@@ -2090,6 +2158,7 @@ void sub_001D54C0(void)
     if (mesh_gen != fz_near_gen || !(fz_frame_n & 31u)) {
         mesh_gen = fz_near_gen;
         fz_hold_object_meshes(world);
+        fz_drop_drawn_textures();
     }
     if (fz_lod_log > 0)               /* diagnosis: where objects join the list */
         fz_near_list_joins(world);
@@ -2306,7 +2375,7 @@ extern void sub_0030B7C0_gen(void);
 void sub_0030B7C0(void)
 {
     sub_0030B7C0_gen();
-    fz_time_step_apply("startup settings");
+    fz_time_step_chosen("startup settings");
 }
 
 /* The audio thread's parameter interpolation (Time_SubstepStep, 0x0001A9F0,
@@ -2315,8 +2384,8 @@ void sub_0030B7C0(void)
  * sets new volume/pitch targets. The audio thread then moves every voice from
  * start to target, at most once per substep: the frame step divided by the
  * substep count at +0x1E0 (0x5755F8, 10). That step is the vblank step in
- * mode 0, 1/60 in mode 2 and 1/30 otherwise, so in the measured mode
- * (FZ_TIME_STEP=measured) a substep is 3.3 ms whatever the frame length.
+ * mode 0, 1/60 in mode 2 and 1/30 otherwise, so in the measured mode a
+ * substep is 3.3 ms whatever the frame length.
  * With frames of 5 ms the thread may apply only in the last 2 ms of a frame;
  * it settles into a phase with the main thread where it rarely lands there,
  * and voices jump to their targets a few times a second (engine pitch heard
@@ -2338,7 +2407,8 @@ void sub_0030B7C0(void)
  * multiplies the size before the choice instead (8 keeps level 2 until a car
  * is a few pixels tall); neither is the console's choice. FZ_LOD_LOG=1
  * prints, every 2 s, each car's level, size and switches. */
-static float fz_lod_scale = -1.0f;
+static float fz_lod_scale = 1.0f;
+static int fz_lod_read = -1;
 static int fz_lod_log = -1;
 static struct { uint32_t car, lod, switches, calls; float dmin, dmax; } fz_lod_cars[16];
 static long fz_lod_next;
@@ -2434,10 +2504,11 @@ void sub_001FA120(void)
     float dist;
     int i;
 
-    if (fz_lod_scale < 0.0f) {
+    if (fz_lod_read < 0) {
         const char *e = getenv("FZ_LOD_SCALE");
         const char *h = getenv("FZ_CAR_LOD");
         const char *l = getenv("FZ_LOD_LOG");
+        fz_lod_read = 1;
         /* "high": a size no limit exceeds keeps every car at its finest
          * level (2 for the other cars, the title's own best for them). */
         fz_lod_scale = h && !_stricmp(h, "high") ? 1e30f : 1.0f;
@@ -2495,7 +2566,6 @@ void sub_001FA120(void)
 }
 
 #define FZ_AUDIO_FRAME_LEN_VA 0x005755F0u
-#define FZ_AUDIO_SUBSTEPS_VA  0x005755F8u
 
 extern void sub_0001A9F0_gen(void);
 void sub_0001A9F0(void)
@@ -3529,6 +3599,8 @@ static void fz_replay_load(void)
 extern void sub_0047E7E0_gen(void);
 extern int xbox_InputLatchRead(void *gamepad);     /* src/input/input_latch.h */
 
+int fz_tape_playing(void) { return fz_replay_state == 2; }
+
 /* A held button counts again when the time since the last press (the timer at
  * 0x591D10) has passed the menu's repeat time. The timer is real time, so a
  * frame that hung for 300 ms with a button down gave a second press nobody
@@ -3557,58 +3629,11 @@ static void fz_repeat_gap(void)
     }
     last = now;
 }
-void sub_0047E7E0(void)
+/* A tape that plays (FZ_INPUT_REPLAY) in place of the pad. */
+static void fz_replay_pad(uint32_t st)
 {
-    uint32_t h = MEM32(g_esp + 4), st = MEM32(g_esp + 8);
-    double now;
+    const double now = fz_host_ms();
 
-    sub_0047E7E0_gen();                 /* pops the return address and both arguments */
-    if (fz_replay_state < 0)
-        fz_replay_load();
-    if (fz_host_f1_pressed()) {
-        if (fz_tape_out)
-            fz_tape_stop();
-        else
-            fz_tape_start();
-    }
-    if (g_eax != 0 || !st)
-        return;
-    if (!fz_pad_handle)
-        fz_pad_handle = h;
-    if (h != fz_pad_handle)
-        return;
-    fz_pad_reads++;
-    fz_repeat_gap();
-    {
-        /* At 12 frames a second a short press fell between two of these reads
-         * and one the USB reports brought late lasted into the menus' repeat:
-         * the buttons as the host counted them. RECOMP_INPUT_LATCH=0: the
-         * reports as they are. */
-        uint8_t live[18];                       /* XBOX_GAMEPAD, the guest's layout */
-        if (xbox_InputLatchRead(live)) {
-            uint32_t k;
-            for (k = 0; k < 18; k++)
-                MEM8(st + 4 + k) = live[k];
-        }
-    }
-    now = fz_host_ms();
-    if (fz_tape_out) {
-        uint8_t cur[18];
-        uint32_t k;
-        for (k = 0; k < 18; k++)
-            cur[k] = MEM8(st + 4 + k);
-        if (memcmp(cur, fz_tape_last, sizeof cur)) {
-            memcpy(fz_tape_last, cur, sizeof cur);
-            fprintf(fz_tape_out, "%.1f %u %04X", now - fz_tape_t0, fz_pad_reads - fz_tape_read0,
-                    (unsigned)MEM16(st + 4));
-            for (k = 0; k < 8; k++)
-                fprintf(fz_tape_out, " %02X", (unsigned)MEM8(st + 6 + k));
-            for (k = 0; k < 4; k++)
-                fprintf(fz_tape_out, " %d", (int)(int16_t)MEM16(st + 14 + 2 * k));
-            fputc('\n', fz_tape_out);
-            fflush(fz_tape_out);        /* a recording open when the game closes keeps its lines */
-        }
-    }
     if (fz_replay_state == 1) {
         int start = 0;
         if (fz_replay_v2 && fz_replay_start != 0xFFFFFFFFu) {
@@ -3659,6 +3684,72 @@ void sub_0047E7E0(void)
         for (k = 0; k < 4; k++)
             MEM16(st + 14 + 2 * k) = (uint16_t)s->ax[k];
     }
+}
+
+/* The pad as the title gets it, onto the tape that is being recorded (F1): a
+ * pad at rest while the settings menu has it. */
+static void fz_tape_pad(uint32_t st)
+{
+    if (fz_tape_out) {
+        uint8_t cur[18];
+        uint32_t k;
+        for (k = 0; k < 18; k++)
+            cur[k] = MEM8(st + 4 + k);
+        if (memcmp(cur, fz_tape_last, sizeof cur)) {
+            memcpy(fz_tape_last, cur, sizeof cur);
+            fprintf(fz_tape_out, "%.1f %u %04X", fz_host_ms() - fz_tape_t0, fz_pad_reads - fz_tape_read0,
+                    (unsigned)MEM16(st + 4));
+            for (k = 0; k < 8; k++)
+                fprintf(fz_tape_out, " %02X", (unsigned)MEM8(st + 6 + k));
+            for (k = 0; k < 4; k++)
+                fprintf(fz_tape_out, " %d", (int)(int16_t)MEM16(st + 14 + 2 * k));
+            fputc('\n', fz_tape_out);
+            fflush(fz_tape_out);        /* a recording open when the game closes keeps its lines */
+        }
+    }
+}
+
+void sub_0047E7E0(void)
+{
+    uint32_t h = MEM32(g_esp + 4), st = MEM32(g_esp + 8);
+
+    sub_0047E7E0_gen();                 /* pops the return address and both arguments */
+    if (fz_replay_state < 0)
+        fz_replay_load();
+    if (fz_host_f1_pressed()) {
+        if (fz_tape_out)
+            fz_tape_stop();
+        else
+            fz_tape_start();
+    }
+    if (g_eax != 0 || !st) {
+        if (st)
+            pc_settings_pad_gone(h);
+        return;
+    }
+    if (!fz_pad_handle)
+        fz_pad_handle = h;
+    if (h != fz_pad_handle) {
+        pc_settings_pad(h, st);
+        return;
+    }
+    fz_pad_reads++;
+    fz_repeat_gap();
+    {
+        /* At 12 frames a second a short press fell between two of these reads
+         * and one the USB reports brought late lasted into the menus' repeat:
+         * the buttons as the host counted them. RECOMP_INPUT_LATCH=0: the
+         * reports as they are. */
+        uint8_t live[18];                       /* XBOX_GAMEPAD, the guest's layout */
+        if (xbox_InputLatchRead(live)) {
+            uint32_t k;
+            for (k = 0; k < 18; k++)
+                MEM8(st + 4 + k) = live[k];
+        }
+    }
+    fz_replay_pad(st);
+    pc_settings_pad(h, st);
+    fz_tape_pad(st);
 }
 
 /* Time_MeasuredStep (0x0001A650): the elapsed time on the x87 stack. Only the
@@ -3773,6 +3864,7 @@ static void fz_bot_gen(uint32_t target)
     g_fz_bot_active = 0;
 }
 
+static int fz_sync_log = -1;           /* FZ_SYNC_LOG=1: this report (diagnosis) */
 void sub_003BD550(void)
 {
     static double next, wait_ms, behind_sum, ahead_sum;
@@ -3782,16 +3874,16 @@ void sub_003BD550(void)
     uint32_t cur = 0, sem = 0;
     double t0 = 0.0, now;
     int blocked = 0;
-    static int on = -1;                /* FZ_SYNC_LOG=1: this report (diagnosis) */
 
     /* FZ_FENCE_SLEEP, for A/B: 0 spins as the title does, 1 sleeps only once
      * the executor has walked the release, 2 is 1 keeping the guest CPU, 3
      * spins after 20 ms of sleep. */
     static int sleep_on = -1;
 
-    if (on < 0) {
+    if (fz_sync_log < 0) {
         const char *e = getenv("FZ_SYNC_LOG");
-        on = e && atoi(e) > 0;
+        fz_sync_log = e && atoi(e) > 0;
+        next = 0.0;
         e = getenv("FZ_FENCE_SLEEP");
         sleep_on = e ? atoi(e) : 4;
     }
@@ -3838,7 +3930,7 @@ void sub_003BD550(void)
                 xbox_GuestCpuAcquire();
         }
     }
-    if (!on) {
+    if (!fz_sync_log) {
         fz_bot_gen(target);
         return;
     }
@@ -3941,14 +4033,15 @@ extern void sub_003BD370_gen(void);
 extern void sub_003B9EE0(void);
 void xbox_Nv2aPfbFlush(uint32_t spin_va);
 
+static int fz_kick_mode = -1;
 void sub_003BD370(void)
 {
-    static int mode = -1;
+    int mode = fz_kick_mode;
     uint32_t dev, flags, put, bp;
 
     if (mode < 0) {
         const char *e = getenv("FZ_KICKOFF_NATIVE");
-        mode = !e ? 1 : !_stricmp(e, "alt") ? 2 : atoi(e) > 0;
+        mode = fz_kick_mode = !e ? 1 : !_stricmp(e, "alt") ? 2 : atoi(e) > 0;
         if (mode == 2)
             fz_alt_any = 1;
         fprintf(stderr, "[FZ-KICK] D3D kickoff: %s\n", mode == 2 ? "in C and lifted, a second each"
@@ -6198,11 +6291,87 @@ extern void sub_001A2110_gen(void);
 extern void sub_001A1060_gen(void);
 extern void sub_001988A0_gen(void);
 extern void sub_00197420_gen(void);
-void sub_001935E0(void) { if (!quit_menu_append()) sub_001935E0_gen(); }
-void sub_001A2110(void) { if (!quit_menu_choice()) sub_001A2110_gen(); }
+void sub_001935E0(void) { pc_settings_append(); if (!quit_menu_append()) sub_001935E0_gen(); }
+void sub_001A2110(void) { if (!pc_settings_choice() && !quit_menu_choice()) sub_001A2110_gen(); }
 void sub_001A1060(void) { if (!quit_menu_answer()) sub_001A1060_gen(); }
 void sub_001988A0(void) { if (!quit_menu_front_end()) sub_001988A0_gen(); }
 void sub_00197420(void) { if (!quit_menu_popup_input()) sub_00197420_gen(); }
+
+/* ── "PC Settings" in the title's menus (pc_settings_menu.c) ── */
+
+extern void sub_001981A0(void);         /* pc_settings_menu.c calls it */
+
+extern void sub_0015A2F0_gen(void);
+extern void sub_0015A5F0_gen(void);
+extern void sub_00065E10_gen(void);
+extern void sub_00272B10_gen(void);
+extern void sub_000500E0_gen(void);
+void sub_0015A2F0(void) { sub_0015A2F0_gen(); pc_settings_options(); }
+void sub_0015A5F0(void) { pc_settings_input(); sub_0015A5F0_gen(); pc_settings_input_done(); }
+void sub_00065E10(void)
+{
+    const uint32_t from = MEM32(g_esp);
+    sub_00065E10_gen();
+    if (from == 0x0015A637u)
+        pc_settings_button();
+}
+void sub_00272B10(void) { if (!pc_settings_message()) sub_00272B10_gen(); }
+
+/* What the settings menu can change while the game runs. Each of these is read
+ * from its variable where it is used, when its number is below 0; after a change
+ * of the settings the ones whose variable is another go back there. The two
+ * switches with an "alternate" share the clock that alternates. */
+static const struct { const char *name; int *read; } fz_live[] = {
+    { "FZ_WORLD_LOD", &fz_world_high }, { "FZ_WORLD_LOD", &fz_near_zones },
+    { "FZ_WORLD_LOD", &fz_hold_textures }, { "FZ_WORLD_LOD", &fz_hold_meshes },
+    { "FZ_SHORT_VIEW_LIMIT", &fz_world_high },
+    { "FZ_VIS_NATIVE", &fz_vis_mode }, { "FZ_VIS_NATIVE", &fz_kick_mode },
+    { "FZ_KICKOFF_NATIVE", &fz_vis_mode }, { "FZ_KICKOFF_NATIVE", &fz_kick_mode },
+    { "FZ_GEO_STATS", &fz_vis_mode }, { "FZ_GEO_STATS", &fz_kick_mode },
+    { "FZ_CAR_LOD", &fz_lod_read }, { "FZ_LOD_SCALE", &fz_lod_read },
+    { "FZ_LOD_LOG", &fz_lod_log }, { "FZ_TEX_LOG", &fz_tex_log }, { "FZ_AGC_LOG", &fz_agc_log },
+    { "FZ_SYNC_LOG", &fz_sync_log }, { "FZ_AUDIO_DIST_LOG", &fz_dist_log },
+    { "FZ_AUDIO_DISTANCE", &fz_dist_mode },
+};
+
+static void fz_settings_again(void)
+{
+    static char was[sizeof fz_live / sizeof fz_live[0]][16];
+    static int before;
+    size_t k;
+    for (k = 0; k < sizeof fz_live / sizeof fz_live[0]; k++) {
+        const char *e = getenv(fz_live[k].name);
+        if (!e)
+            e = "";
+        if (!strncmp(was[k], e, sizeof was[k] - 1))
+            continue;
+        snprintf(was[k], sizeof was[k], "%s", e);
+        if (!before)
+            continue;
+        *fz_live[k].read = -1;
+        if (fz_live[k].read == &fz_vis_mode)
+            fz_alt_any = 0;
+    }
+    if (before) {
+        fz_detail_read = 0;
+        if (fz_time_step_known)
+            fz_time_step_apply("a change of the settings");
+        if (fz_dsound_on())
+            fz_dsound_fx_again();
+    }
+    before = 1;
+}
+
+/* Frame_Start: once a frame on the title's main thread, the frames a menu runs
+ * for its question included. */
+void sub_000500E0(void)
+{
+    static unsigned seen;
+    if (recomp_settings_new(&seen))
+        fz_settings_again();
+    pc_settings_frame();
+    sub_000500E0_gen();
+}
 
 /* ── More than 300 cars (car_list.c) ───────────────────────── */
 

@@ -72,6 +72,13 @@ Run `out\forza_recomp.exe`. A settings window opens first:
   (emulated) or DirectSound on a software mixer. The rows below it are the
   settings of the engine you chose; the other engine's keep their values.
 
+The same settings are in the game: **PC Settings**, above Credits in the
+Options menu, and in the pause menu of a race above Quit Game. Most of them
+change at once. The others, such as the sound engine and the track textures,
+are saved and need the game to start again, which the menu offers: from the
+Options menu your profile is saved first, from a paused race nothing is saved.
+`FZ_PC_SETTINGS=0` in the environment leaves the entry out.
+
 Everything the game writes (settings, logs, cache) goes to `out\runs\`.
 Xbox/XInput or SDL gamepads, or the keyboard (arrows, W/A/S/D, Enter, Esc).
 

@@ -258,7 +258,8 @@ static volatile uint64_t g_tail_cycles;
 #define FX_TAPS 8
 #define FX_CUTS 6
 #define PHASES 256
-static volatile int g_fx_on = 1;
+static volatile int g_fx_on = 1;       /* changes on the mixer's thread only, between two periods */
+static volatile int g_fx_want = -1;    /* the setting, when it changed after the start */
 static int fx_enabled(void) { return g_fx_on; }
 static const float g_cut[FX_CUTS] = {0.95f, 0.8f, 0.65f, 0.5f, 0.38f, 0.28f};
 static float g_kern[FX_CUTS][PHASES + 1][FX_TAPS];
@@ -2125,18 +2126,40 @@ static void trace(const Voice *v, uint32_t frame)
                 v->volume, v->vd ? v->vd_gain : 1, v->vd_az, v->vd_el));
 }
 
+/* The effects on or off while the title runs. The full way and the light one
+ * keep a voice's direction and level apart, and the light one mutes voices by
+ * a rule the full one does not have: every voice is set up again. What rang in
+ * the filters neither of them runs meanwhile is let go. Lock held. */
+static void fx_follow(void)
+{
+    const int want = g_fx_want;
+    int i;
+    if (want < 0 || want == g_fx_on) return;
+    g_fx_on = want;
+    g_set_gen = ++g_stamp;
+    for (i = 0; i < MAX_VOICES; i++) g_voices[i].masked = 0;
+    memset(g_dir, 0, sizeof g_dir);
+    for (i = 0; i < 2; i++) {
+        memset(g_rv[i].comb_buf, 0, sizeof g_rv[i].comb_buf), memset(g_rv[i].comb_store, 0, sizeof g_rv[i].comb_store);
+        memset(g_rv[i].ap_buf, 0, sizeof g_rv[i].ap_buf);
+    }
+    fprintf(stderr, "[DSOUND] enhanced audio %s\n", want ? "on" : "off");
+}
+
 /* frames of interleaved stereo floats */
 static void mix_part(float *out, uint32_t frames)
 {
     static float sends[SENDS * 4096];
     static uint32_t now;
     uint16_t hot[MAX_VOICES]; /* the voices to look at: some 75 of the 4096 */
-    int fx = fx_enabled(), i, j, nhot = 0;
+    int fx, i, j, nhot = 0;
     uint32_t k;
     stage_start();
     memset(out, 0, (size_t)frames * 2 * sizeof *out);
-    if (fx) memset(sends, 0, frames * SENDS * sizeof *sends);
     LOCK_MIXER();
+    fx_follow();
+    fx = fx_enabled();
+    if (fx) memset(sends, 0, frames * SENDS * sizeof *sends);
     for (i = 0; i < MAX_VOICES; i += 8) {
         if (!*(const uint64_t *)(g_hot + i)) continue;
         for (j = i; j < i + 8; j++)
@@ -2234,11 +2257,18 @@ static void stage_report(double ms)
     g_tail_calls = g_tail_frames = 0, g_tail_cycles = 0;
 }
 
+/* the periods mixed in a row: at most half of what is queued */
+static int burst_for(int most, int high)
+{
+    if (most > high / (2 * PERIOD)) most = high / (2 * PERIOD);
+    return most < 1 ? 1 : most;
+}
+
 static DWORD WINAPI out_thread(void *arg)
 {
     static float mixbuf[2 * PERIOD];
     static int16_t pcm[2 * PERIOD];
-    int have_dev, low = 0, high = 0, i, burst = 1, left = 0, buf = 0;
+    int have_dev, low = 0, high = 0, i, burst = 1, burst_max = 1, left = 0, buf = 0;
     LARGE_INTEGER f, t0, t;
     uint64_t done = 0;
     (void)arg;
@@ -2262,14 +2292,23 @@ static DWORD WINAPI out_thread(void *arg)
      * of the title's is heard up to 16 ms later. FZ_DSOUND_BURST=<periods>. */
     {
         const char *e = getenv("FZ_DSOUND_BURST");
-        burst = e && *e ? atoi(e) : xbox_HostSpinAllowed() ? 1 : 4;
-        if (burst > high / (2 * PERIOD)) burst = high / (2 * PERIOD);
-        if (burst < 1) burst = 1;
+        burst_max = e && *e ? atoi(e) : xbox_HostSpinAllowed() ? 1 : 4;
+        burst = burst_for(burst_max, high);
         if (burst > 1) fprintf(stderr, "[DSOUND] %d periods mixed at a time\n", burst);
     }
     QueryPerformanceFrequency(&f);
     QueryPerformanceCounter(&t0);
     for (;;) {
+        if (xa2_follow_settings()) { /* another output, or none that opens */
+            have_dev = xa2_is_active(), left = 0;
+            if (have_dev) {
+                buf = xa2_get_buffer_size(), xa2_pacing_marks(buf, xa2_get_buffer_count(), PERIOD, &low, &high);
+                burst = burst_for(burst_max, high);
+            } else
+                QueryPerformanceCounter(&t0), done = 0; /* the timer below counts from here */
+            fprintf(stderr, "[DSOUND] output changed: %s, %d..%d frames queued\n", have_dev ? "device" : "no device (timer)",
+                    have_dev ? low : 0, have_dev ? high : 0);
+        }
         if (have_dev) {
             const int mark = high - (burst - 1) * PERIOD;
             int queued;
@@ -2367,6 +2406,13 @@ static void mixer_selftest(void)
         fabsf(l - 0.3535f) > 1e-3f || fabsf(r - 0.3535f) > 1e-3f || fabsf(l3 - 0.3535f) > 1e-3f || ahead >= behind || !right)
         fprintf(stderr, "[DSOUND] mixer self-test FAILED (adpcm %d %d %d %d %d, 3d %g %g %g, direction %d %d %d)\n", pcm[0],
                 pcm[1], pcm[2], pcm[3], pcm[4], l, r, l3, ahead, behind, right);
+}
+
+/* The settings changed: the mixer takes FZ_DSOUND_FX up with its next period. */
+void fz_dsound_fx_again(void)
+{
+    const char *e = getenv("FZ_DSOUND_FX");
+    g_fx_want = !(e && *e == '0');
 }
 
 static BOOL CALLBACK init_once(PINIT_ONCE once, PVOID p, PVOID *ctx)

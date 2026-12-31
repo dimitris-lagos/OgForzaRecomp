@@ -10,6 +10,8 @@
 /* FZ_DSOUND=1 (the launcher's "Sound: DirectSound"): the software mixer
  * replaces the emulated APU. Read once. */
 int fz_dsound_on(void);
+/* FZ_DSOUND_FX was set again while the title runs. */
+void fz_dsound_fx_again(void);
 /* The host functions behind the XMediaObject vtable of a stream: guest code
  * addresses from 0xFFFE0000; 0 for any other address. */
 recomp_func_t dsound_hle_lookup(uint32_t va);

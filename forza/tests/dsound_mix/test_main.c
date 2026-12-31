@@ -10,6 +10,12 @@
  *   fewer than 0.1% of the 16-bit samples.
  * It also gives each one's time, split by stage.
  *
+ * Then the effects are switched on and off again while the scene plays
+ * (fz_dsound_fx_again, the settings menu): from a second after each switch the
+ * sound must be as loud as in a run that never knew the other way. Last, the
+ * mixer's own thread runs while the output becomes another one, none, and one
+ * again: never more queued than the new output's mark, real time without one.
+ *
  *   dsound_mix [--periods N] [--repeat N] [--cold KB] [--out DIR]
  *
  * --cold KB walks that much memory between bursts of four periods, as the
@@ -38,22 +44,50 @@ recomp_func_t recomp_lookup(uint32_t va)
     (void)va;
     return (recomp_func_t)0;
 }
-int xa2_init(void) { return 0; }
+/* the output: large buffers, then small ones, then none that opens, then the
+ * large ones again (output_changes); each plays a buffer when the mixer waited */
+enum { OUT_LARGE, OUT_SMALL, OUT_NONE, OUT_AGAIN, OUTS };
+static const struct { int size, count; } g_outs[OUTS] = {{1024, 8}, {512, 4}, {0, 0}, {1024, 8}};
+static int g_out, g_queued, g_most[OUTS], g_periods[OUTS], g_strays, g_rounds, g_fed;
+static DWORD g_none_since, g_none_ms;
+int xa2_init(void) { return 1; }
+int xa2_is_active(void) { return g_outs[g_out].size > 0; }
 int xa2_submit_samples(const int16_t *samples, int num_samples)
 {
-    (void)samples, (void)num_samples;
-    return 0;
+    (void)samples;
+    if (!xa2_is_active()) g_strays++;
+    g_queued += num_samples, g_fed = 1;
+    if (g_queued > g_most[g_out]) g_most[g_out] = g_queued;
+    return 1;
 }
-int xa2_get_buffer_size(void) { return 512; }
-int xa2_get_buffer_count(void) { return 8; }
-int xa2_queued_samples(void) { return 0; }
+int xa2_get_buffer_size(void) { return g_outs[g_out].size; }
+int xa2_get_buffer_count(void) { return g_outs[g_out].count; }
+int xa2_queued_samples(void)
+{
+    const int q = g_queued;
+    if (!g_fed && q >= g_outs[g_out].size) g_queued -= g_outs[g_out].size;
+    g_fed = 0;
+    return q;
+}
+int xa2_follow_settings(void)
+{
+    if (g_out == OUT_NONE ? (g_none_ms = GetTickCount() - g_none_since) < 400 : g_rounds++ < 400) return 0;
+    if (g_out == OUT_AGAIN) ExitThread(0);
+    g_out++, g_rounds = g_queued = 0;
+    g_none_since = GetTickCount();
+    return 1;
+}
 int apu_wav_open(const char *path, double max_secs)
 {
     (void)path, (void)max_secs;
     return 0;
 }
-int apu_wav_is_open(void) { return 0; }
-void apu_wav_write(const int16_t *samples, int count) { (void)samples, (void)count; }
+int apu_wav_is_open(void) { return 1; }
+void apu_wav_write(const int16_t *samples, int count)
+{
+    (void)samples, (void)count;
+    g_periods[g_out]++;
+}
 int xbox_HostSpinAllowed(void) { return 0; }
 RecompLogQueue *recomp_log_queue_open(FILE *f, size_t bytes)
 {
@@ -399,6 +433,93 @@ static void compare(const float *a, const float *b, size_t n, double *max_db, si
     *max_db = most > 0 ? 20 * log10(most) : -INFINITY;
 }
 
+/* ---- the effects switched while the title runs ---- */
+#define PART 560 /* periods, 3 s */
+static void effects(int on)
+{
+    _putenv_s("FZ_DSOUND_FX", on ? "1" : "0");
+    fz_dsound_fx_again();
+}
+/* three parts of the scene, each with the effects on or off */
+static float *three_parts(const int *on)
+{
+    float *out = (float *)calloc((size_t)3 * PART * 2 * PERIOD, sizeof(float));
+    int p;
+    if (!out) exit(2);
+    mixer_reset();
+    for (p = 0; p < 2; p++) {
+        memset(g_rv[p].comb_buf, 0, sizeof g_rv[p].comb_buf), memset(g_rv[p].comb_store, 0, sizeof g_rv[p].comb_store);
+        memset(g_rv[p].ap_buf, 0, sizeof g_rv[p].ap_buf);
+    }
+    g_fx_on = on[0], g_fx_want = -1;
+    scene();
+    for (p = 0; p < 3 * PART; p++) {
+        if (p % PART == 0 && p) {
+            int i;
+            if (on[p / PART] && !on[p / PART - 1]) /* the light way may leave any voice muted */
+                for (i = 0; i < MAX_VOICES; i++) g_voices[i].masked = 1;
+            effects(on[p / PART]);
+        }
+        if (p % PERIODS_PER_FRAME == 0) frame(p / PERIODS_PER_FRAME);
+        mix_part(out + (size_t)p * 2 * PERIOD, PERIOD);
+    }
+    g_fx_on = 0, g_fx_want = -1;
+    return out;
+}
+static double loud(const float *x, int part) /* dBFS, the last two seconds of a part */
+{
+    const size_t a = (size_t)(part * PART + PART / 3) * 2 * PERIOD, b = (size_t)(part + 1) * PART * 2 * PERIOD;
+    double s = 0;
+    size_t i;
+    for (i = a; i < b; i++) s += (double)x[i] * x[i];
+    return 10 * log10(s / (double)(b - a) + 1e-20);
+}
+static int switching(void)
+{
+    static const int light[3] = {0, 0, 0}, full[3] = {1, 1, 1}, there[3] = {0, 1, 0}, back[3] = {1, 0, 1};
+    float *l = three_parts(light), *f = three_parts(full), *t = three_parts(there), *b = three_parts(back);
+    int part, failed = 0;
+    for (part = 0; part < 3; part++) {
+        const double L = loud(l, part), D = loud(f, part), T = loud(t, part), B = loud(b, part);
+        const int ok = fabs(T - (part == 1 ? D : L)) < 0.1 && fabs(B - (part == 1 ? L : D)) < 0.1;
+        printf("effects switched, part %d: always light %.2f dBFS, always full %.2f; light-full-light %.2f, full-light-full %.2f%s\n",
+               part + 1, L, D, T, B, ok ? "" : " FAIL");
+        if (!ok) failed = 1;
+    }
+    free(l), free(f), free(t), free(b);
+    return failed;
+}
+
+/* ---- the output changed while the title runs ---- */
+static int output_changes(void)
+{
+    int k, failed = 0;
+    HANDLE h;
+    mixer_reset();
+    _putenv_s("FZ_DSOUND_BURST", "4");
+    h = CreateThread(NULL, 0, out_thread, NULL, 0, NULL);
+    if (!h || WaitForSingleObject(h, 60000) != WAIT_OBJECT_0) {
+        printf("FAIL the mixer's thread does not come to its end\n");
+        return 1;
+    }
+    CloseHandle(h);
+    for (k = 0; k < OUTS; k++) {
+        int low, high, ok;
+        if (k == OUT_NONE) { /* real time, whatever was mixed before */
+            const double real = g_none_ms * (double)AUDIO_RATE / 1000 / PERIOD;
+            ok = !g_strays && fabs(g_periods[k] - real) < 0.15 * real;
+            printf("no output: %d periods in %u ms, real time %.0f%s\n", g_periods[k], (unsigned)g_none_ms, real, ok ? "" : " FAIL");
+        } else {
+            xa2_pacing_marks(g_outs[k].size, g_outs[k].count, PERIOD, &low, &high);
+            ok = g_periods[k] > 20 && g_most[k] <= high && g_most[k] > high - 4 * PERIOD;
+            printf("output of %d x %d frames: %d periods, %d frames queued at most, the mark %d%s\n", g_outs[k].count,
+                   g_outs[k].size, g_periods[k], g_most[k], high, ok ? "" : " FAIL");
+        }
+        if (!ok) failed = 1;
+    }
+    return failed;
+}
+
 int main(int argc, char **argv)
 {
     int periods = 3750, repeat = 3, cold_kb = 0, i, k, s, failed = 0;
@@ -480,6 +601,10 @@ int main(int argc, char **argv)
         printf("all on against FZ_DSOUND_BLOCKS alone: %s\n", same ? "bit-identical" : "DIFFERS: FAIL");
         if (!same) failed = 1;
     }
+    fx_init();
+    mix_switches();
+    failed |= switching();
+    failed |= output_changes();
     printf("a voice is %u bytes, the fields read every period %u; peak level %.3f; %s\n", (unsigned)sizeof(Voice),
            (unsigned)offsetof(Voice, dir_tar), best[0].peak, failed ? "FAILED" : "passed");
     return failed;

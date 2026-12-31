@@ -1011,7 +1011,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 
     /* The settings window, before anything reads the variables it sets.
      * "Unlocked" frame rate: the title's own measured time step keeps the
-     * game at real-time speed at any frame rate.
+     * game at real-time speed at any frame rate (recomp_manual.c,
+     * fz_time_step_apply).
      * Two settings of the title's own pick its levels of detail
      * (recomp_manual.c): the other cars' models (FZ_CAR_LOD) and the track's
      * objects (FZ_WORLD_LOD). The console's coarse levels, chosen for a
@@ -1177,6 +1178,39 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             recomp_launcher_add_title_diagnostic("Second view draw distance", "short_view",
                                                  "FZ_SHORT_VIEW_LIMIT", view_names, view_values, 2);
         }
+        /* What another choice leaves without effect: the size scale of
+         * "Distant cars" replaces "High detail only", the distance near the car
+         * is one of the limit on small objects, and only a track without a draw
+         * distance has one to keep in the second view. */
+        recomp_launcher_show_only_with("car_lod", "far_cars", "");
+        recomp_launcher_show_only_with("world_near", "world_cull", "0.03|0.06");
+        recomp_launcher_show_only_with("short_view", "track_lod", "high");
+        /* The defaults: every other setting its first entry, so all of the
+         * picture and no log. */
+        recomp_launcher_set_title_default("car_lod", "high");
+        recomp_launcher_set_title_default("track_lod", "high");
+        recomp_launcher_set_title_default("track_tex", "full");
+        recomp_launcher_set_title_default("audio_engine", "0");
+        /* The settings menu in the game (pc_settings_menu.c): what changes at
+         * once (recomp_manual.c, fz_settings_again; tex_pack.h). Not the sound
+         * engine, which stands on what was brought up at the start, and not
+         * the track textures: they need the larger memory the title was given
+         * at the start and its heap made at that size. */
+        {
+            static const char *const live[] = {
+                "car_lod", "track_lod", "cube_faces", "cube_cull", "world_cull", "world_near",
+                "far_cars", "proj_shadows", "audio_distance", "dsound_fx", "tex_pack",
+                "sync_log", "lod_log", "geo_stats", "tex_log", "agc_log", "dist_log",
+                "vis_native", "kickoff_native", "short_view",
+            };
+            size_t k;
+            for (k = 0; k < sizeof live / sizeof live[0]; k++)
+                recomp_launcher_set_title_live(live[k]);
+        }
+        recomp_launcher_set_title_page("track_tex", "graphics");
+        recomp_launcher_set_title_page("vis_native", "diagnostics");
+        recomp_launcher_set_title_page("kickoff_native", "diagnostics");
+        recomp_launcher_set_title_page("short_view", "diagnostics");
         /* Match the low-detail XP race settings while keeping every option editable. */
         recomp_launcher_set_title_low_pc("car_lod", "original");
         recomp_launcher_set_title_low_pc("track_lod", "original");
@@ -1224,8 +1258,6 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
             if (!getenv("RECOMP_EXT_VMA")) _putenv_s("RECOMP_EXT_VMA", "1");
         }
     }
-    if (recomp_launcher_unlocked() && !getenv("FZ_TIME_STEP"))
-        _putenv_s("FZ_TIME_STEP", "measured");
     /* Freed memory goes back to the heap split and merged. Without it a
      * freed 2 MB block is handed whole to the next small request, and going
      * back and forth in the track menus drains the 48 MB heap in minutes:
