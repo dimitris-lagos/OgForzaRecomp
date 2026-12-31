@@ -275,8 +275,7 @@ def pipeline(xbe, out, pydir, xp=False, reuse=False):
     if xp:
         lift += ["--no-sse-through-pointers"]
     else:
-        # The profile is without host_sse: on top of the rest it made Tokyo slower again.
-        text = pc_leaves(leaf.read_text(encoding="utf-8"), host_sse=False).encode("utf-8")
+        text = pc_leaves(leaf.read_text(encoding="utf-8")).encode("utf-8")
         leaf = out / "leaves" / leaf.name
         leaf.parent.mkdir(exist_ok=True)
         leaf.write_bytes(text)
@@ -301,8 +300,8 @@ def pipeline(xbe, out, pydir, xp=False, reuse=False):
 PC_NO_LEAF = ("002F8F46", "002F95E7")
 
 
-def pc_leaves(text, host_sse):
-    """recomp_leaf.h for the 64-bit build: without PC_NO_LEAF and, in a tree
+def pc_leaves(text, host_sse=True):
+    """recomp_leaf.h for the 64-bit build: without PC_NO_LEAF and, for a tree
     without host_sse, without the leaves that work in SSE registers."""
     for addr in PC_NO_LEAF:
         first = text.index(f"/* RECOMP_LEAF {addr} ")
@@ -486,6 +485,7 @@ def main():
          "-DXBOXRECOMP_NV2A_VK=ON", f"-DXBOXRECOMP_VULKAN_INCLUDE={vk_include}",
          "-DXBOXRECOMP_BUILD_TESTS=OFF",
          f"-DFORZA_LTCG={'OFF' if a.no_ltcg else 'ON'}",
+         "-DFORZA_NATIVE=ON",         # a build folder of an older version keeps its OFF
          f"-DFORZA_VOLATILE_ISO={'OFF' if a.no_ltcg else 'ON'}"],
         log=work / "configure.log")
     say("compile (the generated code is large: 15-60 minutes) ...")

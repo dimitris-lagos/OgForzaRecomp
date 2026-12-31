@@ -3,6 +3,21 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.110 (31 December 2026)
+
+**The PC needs less processor time for a frame**
+
+- **The functions written by hand for Windows XP run in the PC build too**
+  (`forza/src/native`): tyres, drivetrain, car body, opponents and render states.
+  Three tests compare them with the translated code: `forza/tests/tree_replay`,
+  `render_replay` and `tree_twin`.
+- **One more pass over the translated code that only the Windows XP build ran**:
+  vector values stay in the processor's registers.
+- Measured on the development PC, both together: Silverstone 416.5 to 427.5 frames
+  per second with 12% less processor time per frame; Tokyo the same frame rate with
+  9% less.
+- Nothing changes in the Windows XP build.
+
 ### 0.17.109 (31 December 2026)
 
 **Faster on the PC, and the settings are in the game too (runtime forza-2026.12.31)**
