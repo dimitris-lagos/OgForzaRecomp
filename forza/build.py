@@ -1,7 +1,7 @@
 """Build the Forza Motorsport PC port from the game's own files.
 
     build.cmd <game folder> [--out DIR] [--jobs N] [--no-ltcg] [--skip-pipeline] [--any-xbe]
-              [--gp-recording FILE]
+              [--gp-recording FILE] [--profile FILE|none]
     build.cmd <game folder> --xp [--profile FILE|none|train] [--jobs N] [--skip-pipeline]
 
 <game folder> holds the game as dumped from the disc: default.xbe and the
@@ -90,6 +90,17 @@ YY_OBJ = "objs/x86/YY_Thunks_for_WinXP.obj"
 # program out by it. Counts and names, no code.
 PROFILE_URL = "https://github.com/dimitris-lagos/OgForzaRecomp/releases/download/v0.17.90/forza-xp.pgd.zip"
 PROFILE_SHA256 = "ace93d6b2513167ec8b1facce84e418b41f19ce53c06901eb97981fabef0cdfd"
+# The same for the 64-bit build. It fits this compiler, whole-program
+# optimisation and the audio effects program only; any other build goes
+# without. No URL: none is published.
+PC_PROFILE_URL = ""
+PC_PROFILE_SHA256 = ""
+PC_MSVC = "14.29.30133"
+PC_TOOLS = {
+    "bin/Hostx64/x64/c1.dll": "a4f864509ab1933ab285d617eab673e225fbd7183a527be1f4b9be0f9624cae3",
+    "bin/Hostx64/x64/c2.dll": "ad3d999355c5e9ceeebf63b4f8e00b23cba939ea59e484e4bd2bd6aa02b0baec",
+    "bin/Hostx64/x64/link.exe": "7d80b89e242e2ab4d002c3b3508361a45691a01bd1f4be4d19eb765c8d319762",
+}
 
 VS_GENERATORS = {16: "Visual Studio 16 2019", 17: "Visual Studio 17 2022"}
 
@@ -179,6 +190,29 @@ def check_xp_tools(vs_path):
                     " the program will work but not be identical")
                 same = False
     return same
+
+
+def pc_profile(a, vs_path, dep_dir):
+    """The zip with the profile of the 64-bit build; None when this build goes without one."""
+    tools = vs_path / "VC/Tools/MSVC" / PC_MSVC
+    if a.profile == "none":
+        why = "--profile none"
+    elif a.no_ltcg:
+        why = "--no-ltcg"
+    elif not a.profile and not PC_PROFILE_URL:
+        why = "none is published for this version"
+    elif not (PROJECT / "src" / "gp" / "gp_effects.c").exists():
+        why = "it needs the audio effects program (README, section 5)"
+    elif any(not (tools / n).exists() or sha256(tools / n) != d for n, d in PC_TOOLS.items()):
+        why = f"it needs the compiler {PC_MSVC} of Visual Studio 2019 16.11"
+    else:
+        packed = Path(a.profile) if a.profile else dep_dir / "forza-pc.pgd.zip"
+        if not a.profile:
+            download(PC_PROFILE_URL, packed, PC_PROFILE_SHA256)
+        say(f"profile: {packed.name}")
+        return packed
+    say(f"built without a profile: {why}")
+    return None
 
 
 def find_cmake(vs_path):
@@ -439,7 +473,8 @@ def main():
                          " recording (README, section 5); kept for later builds")
     ap.add_argument("--xp", action="store_true", help="the 32-bit build for Windows XP (README, \"Windows XP\")")
     ap.add_argument("--profile", metavar="FILE|none|train",
-                    help="--xp: another profile (a zip with forza.pgd), none, or a build that counts for a new one")
+                    help="another profile (a zip with forza.pgd) or none; train, with --xp only: a build"
+                         " that counts for a new one")
     a = ap.parse_args()
     if a.gp_recording and not Path(a.gp_recording).is_file():
         fail(f"{a.gp_recording} not found.")
@@ -459,9 +494,11 @@ def main():
     if not (XR / "src" / "kernel").is_dir():
         fail("xboxrecomp/ is empty: clone with --recurse-submodules, or run"
              " 'git submodule update --init' in this folder.")
+    if a.profile == "train" and not a.xp:
+        fail("--profile train goes with --xp only.")
+    if a.profile not in (None, "none", "train") and not Path(a.profile).is_file():
+        fail(f"{a.profile} not found.")
     if a.xp:
-        if a.profile not in (None, "none", "train") and not Path(a.profile).is_file():
-            fail(f"{a.profile} not found.")
         return build_xp(a, game, xbe)
     vs_path, vs_major = find_vs()
     cmake = find_cmake(vs_path)
@@ -476,9 +513,18 @@ def main():
     if a.gp_recording:
         gp_effects(Path(a.gp_recording).resolve(), work, cmake, VS_GENERATORS[vs_major])
 
-    build = work / "build"
+    packed = pc_profile(a, vs_path, ROOT / "deps")
+    build = work / ("build-pgo" if packed else "build")
+    pgd, exe = build / "forza.pgd", build / "Release" / "forza_recomp.exe"
+    toolset = []
+    if packed:
+        build.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(packed) as z:      # a fresh copy: the linker writes into the one it uses
+            pgd.write_bytes(z.read("forza.pgd"))
+        exe.unlink(missing_ok=True)
+        toolset = ["-T", f"v142,host=x64,version={PC_MSVC}"]
     say("configure ...")
-    run([cmake, "-S", str(PROJECT), "-B", str(build), "-G", VS_GENERATORS[vs_major], "-A", "x64",
+    run([cmake, "-S", str(PROJECT), "-B", str(build), "-G", VS_GENERATORS[vs_major], "-A", "x64", *toolset,
          f"-DXBOXRECOMP_DIR={XR}", f"-DRECOMP_GEN_DIR={gen}",
          f"-DFORZA_SDL3_DIR={sdl_cmake}", f"-DFORZA_PAD_DB={paddb}",
          # Both: a build tree from before Vulkan keeps "off" in its cache.
@@ -486,13 +532,20 @@ def main():
          "-DXBOXRECOMP_BUILD_TESTS=OFF",
          f"-DFORZA_LTCG={'OFF' if a.no_ltcg else 'ON'}",
          "-DFORZA_NATIVE=ON",         # a build folder of an older version keeps its OFF
-         f"-DFORZA_VOLATILE_ISO={'OFF' if a.no_ltcg else 'ON'}"],
+         # The values the profile was made and measured at, or those of the build without one.
+         f"-DFORZA_VOLATILE_ISO={'OFF' if a.no_ltcg or packed else 'ON'}",
+         f"-DCMAKE_INTERPROCEDURAL_OPTIMIZATION={'ON' if packed else 'OFF'}",
+         f"-DFORZA_PGO={'use' if packed else ''}", f"-DFORZA_PGO_FILE={pgd}"],
         log=work / "configure.log")
     say("compile (the generated code is large: 15-60 minutes) ...")
     secs = run([cmake, "--build", str(build), "--config", "Release", "--target", "forza_recomp",
                 "--", f"/m:{max(1, a.jobs)}", "/nodeReuse:false", "/v:minimal"],
                log=work / "build.log")
     say(f"compile done ({secs / 60:.0f} min)")
+    if packed:
+        for line in (work / "build.log").read_text(encoding="utf-8", errors="replace").splitlines():
+            if "were optimized using profile data" in line:
+                say(f"profile: {line.strip()}")
 
     rel = build / "Release"
     out = Path(a.out or ROOT / "out").resolve()
