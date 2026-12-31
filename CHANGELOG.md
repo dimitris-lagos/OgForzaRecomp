@@ -3,9 +3,9 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
-### Next version
+### 0.17.109 (31 December 2026)
 
-**The settings are in the game too**
+**Faster on the PC, and the settings are in the game too (runtime forza-2026.12.31)**
 
 - **PC Settings** is in the Options menu above Credits, and stands above Quit Game
   in the pause menu of a race. It opens the settings of the start window over the
@@ -20,6 +20,19 @@ before they were proposed upstream. Kept from the port's earlier README.
   goes on. From a paused race nothing is saved.
 - **New defaults**: high detail for cars and track, full track textures, the Xbox's
   own sound chip, no logs.
+- **Direct3D 11: the card keeps the lists of vertices the game draws again and
+  again.** On the development PC the Silverstone replay went from 336.5 to 389.4
+  frames per second, the one of Tokyo from 258.2 to 275.9.
+- **The PC build runs two passes over the translated code that only the Windows XP
+  build ran before**: floating-point values stay in local variables, and copies of
+  registers that nobody reads are left out. Measured after the step above: Tokyo
+  276.9 to 296.3, Silverstone 394.6 to 407.7.
+- **Windows XP: a number that a function only hands on is no longer lost.** The
+  Drivatar's percentages go through such a function and could be wrong. Found in
+  the translated code, not looked at on the screen.
+- The log's first line names the passes the program was built with.
+- **Not run on Windows XP.** The exe is built, and its SHA-256 is in
+  [retro/xp-build.sha256](retro/xp-build.sha256).
 
 ### 0.17.105 (30 December 2026)
 
