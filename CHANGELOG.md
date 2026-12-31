@@ -5,7 +5,7 @@ before they were proposed upstream. Kept from the port's earlier README.
 
 ### 0.17.110 (31 December 2026)
 
-**The PC needs less processor time for a frame**
+**The PC needs less processor time for a frame (runtime forza-2026.12.31.3)**
 
 - **The functions written by hand for Windows XP run in the PC build too**
   (`forza/src/native`): tyres, drivetrain, car body, opponents and render states.
