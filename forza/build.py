@@ -242,14 +242,15 @@ def deps(dep_dir):
     return pydir, sdl_dir / "cmake", vk_include, paddb
 
 
-def pipeline(xbe, out, pydir, xp=False):
+def pipeline(xbe, out, pydir, xp=False, reuse=False):
+    """The game as C in out/gen. reuse: the analysis that is there, and the C too while it still fits."""
     env = dict(os.environ)
     env["PYTHONHASHSEED"] = "0"         # the same C from the same game, every time
     env["PYTHONPATH"] = os.pathsep.join([str(pydir), str(XR)])
     env["PYTHONIOENCODING"] = "utf-8"
     logs = out / "logs"
     logs.mkdir(parents=True, exist_ok=True)
-    gen = out / ("gen-lifted" if xp else "gen")
+    gen = out / "gen"
     py = [sys.executable, "-m"]
     steps = [
         ("parse", py + ["tools.xbe_parser", str(xbe), "--json", str(out / "analysis.json")]),
@@ -262,46 +263,36 @@ def pipeline(xbe, out, pydir, xp=False):
                          "--xrefs", str(out / "disasm" / "xrefs.json")]),
         ("abi", py + ["tools.abi_analysis", str(xbe), "-v", "--disasm-dir", str(out / "disasm"),
                       "--func-id-dir", str(out / "func_id"), "--output-dir", str(out / "abi")]),
-        ("recomp", py + ["tools.recomp", str(xbe), "--all", "--split", "250",
-                         "--disasm-dir", str(out / "disasm"), "--func-id-dir", str(out / "func_id"),
-                         "--abi-dir", str(out / "abi"), "--gen-dir", str(gen),
-                         "-o", str(out / "recomp"),
-                         "--exclude-manual", str(PROJECT / "src" / "recomp_manual.c"),
-                         "--reg-cache", "--mmio-functions",
-                         str(PROJECT / ("mmio_functions_addrmask.json" if xp else "mmio_functions.json")),
-                         "--back-edge-yield"]),
     ]
+    # The translation and its passes: `pc`, or `xp` for a processor with SSE1
+    # alone and few registers.
+    lift = ["tools.recomp.optimize", str(xbe), "--profile", "xp" if xp else "pc", "--all", "--split", "250",
+            "--disasm-dir", str(out / "disasm"), "--func-id-dir", str(out / "func_id"),
+            "--abi-dir", str(out / "abi"), "--gen-dir", str(gen), "-o", str(out / "recomp"),
+            "--exclude-manual", str(PROJECT / "src" / "recomp_manual.c"), "--mmio-functions",
+            str(PROJECT / ("mmio_functions_addrmask.json" if xp else "mmio_functions.json")), "--back-edge-yield"]
     leaf = PROJECT / "src" / "recomp_leaf.h"
-    see = ["--image", str(xbe), "--manual"] + sorted(
-        glob.glob(str(PROJECT / "src" / "*.c")) + glob.glob(str(PROJECT / "src" / "native" / "*.c")))
     if xp:
-        # What a processor with SSE1 alone and few registers gains by: the
-        # title's floating point in host registers, then dead registers out.
-        see = ["--no-sse-through-pointers"] + see
-        steps += [
-            ("host_sse", py + ["tools.recomp.host_sse", "--gen", str(gen), "--out", str(out / "gen")]),
-            ("x87_locals", py + ["tools.recomp.x87_locals", "--gen", str(out / "gen"), "--leaf", str(leaf)]),
-            ("sse_forms", py + ["tools.recomp.sse_forms", "--gen", str(out / "gen")] + see),
-            ("liveness", py + ["tools.recomp.reg_liveness", "--gen", str(out / "gen")] + see),
-        ]
+        lift += ["--no-sse-through-pointers"]
     else:
-        # Measured on the PC: 7% more frames at Tokyo. host_sse on top made
-        # Tokyo slower again.
-        pc_leaf = out / "leaves" / leaf.name
-        pc_leaf.parent.mkdir(exist_ok=True)
-        pc_leaf.write_bytes(pc_leaves(leaf.read_text(encoding="utf-8"), host_sse=False).encode("utf-8"))
-        steps += [
-            ("x87_locals", py + ["tools.recomp.x87_locals", "--gen", str(gen), "--leaf", str(pc_leaf)]),
-            ("liveness", py + ["tools.recomp.reg_liveness", "--gen", str(gen)] + see),
-        ]
-    for d in {gen, out / "gen"}:
-        if d.exists():
-            shutil.rmtree(d)
+        # The profile is without host_sse: on top of the rest it made Tokyo slower again.
+        text = pc_leaves(leaf.read_text(encoding="utf-8"), host_sse=False).encode("utf-8")
+        leaf = out / "leaves" / leaf.name
+        leaf.parent.mkdir(exist_ok=True)
+        leaf.write_bytes(text)
+    lift += ["--leaf", str(leaf), "--manual"] + sorted(
+        glob.glob(str(PROJECT / "src" / "*.c")) + glob.glob(str(PROJECT / "src" / "native" / "*.c")))
+    if reuse:
+        steps = []
+        if subprocess.run(py + lift + ["--check"], stdout=subprocess.DEVNULL, env=env, cwd=str(XR)).returncode == 0:
+            say("lift: reusing the translated code")
+            return
+    if gen.exists() and not list(gen.glob("optimize-manifest*.json")):
+        shutil.rmtree(gen)          # made before tools.recomp.optimize, which now looks after it
+    steps.append(("recomp", py + lift))
     for name, cmd in steps:
         say(f"lift: {name} ...")
         secs = run(cmd, log=logs / f"{name}.log", env=env, cwd=str(XR))
-        if name == "sse_forms":
-            shutil.copy2(XR / "templates" / "runtime" / "recomp_types.h", out / "gen")
         say(f"lift: {name} done ({secs:.0f} s)")
 
 
@@ -364,10 +355,11 @@ def build_xp(a, game, xbe):
         thunks.write_bytes(z.read(YY_OBJ))
 
     gen, build = work / "pipeline" / "gen", work / "build"
-    if a.skip_pipeline and (gen / "recomp_funcs.h").exists():
-        say("lift: reusing work/xp/pipeline/gen")
-    else:
-        pipeline(xbe, work / "pipeline", pydir, xp=True)
+    pipeline(xbe, work / "pipeline", pydir, xp=True,
+             reuse=a.skip_pipeline and (work / "pipeline" / "abi").is_dir())
+    cache = build / "CMakeCache.txt"
+    if cache.exists() and "XBOXRECOMP_PRESET:STRING=xp" not in cache.read_text(encoding="utf-8", errors="replace"):
+        shutil.rmtree(build)        # configured before there was a preset
 
     # The linker writes into the profile it uses: a fresh copy every time.
     build.mkdir(parents=True, exist_ok=True)
@@ -385,8 +377,7 @@ def build_xp(a, game, xbe):
     run([cmake, "-S", str(PROJECT), "-B", str(build), "-G", VS_GENERATORS[vs_major], "-A", "Win32",
          "-T", f"v142,host=x64,version={XP_MSVC}", f"-DCMAKE_SYSTEM_VERSION={XP_SDK}",
          f"-DXBOXRECOMP_DIR={XR}", f"-DRECOMP_GEN_DIR={gen}", "-DFORZA_SDL3_DIR=NONE",
-         "-DXBOXRECOMP_ADDR_MASK=ON", "-DXBOXRECOMP_FIXED_BASE=0x10010000", "-DXBOXRECOMP_X86_ARCH=SSE",
-         "-DXBOXRECOMP_XP_TARGET=ON", f"-DXBOXRECOMP_XP_THUNKS_OBJ={thunks}", "-DXBOXRECOMP_BUILD_TESTS=OFF",
+         "-DXBOXRECOMP_PRESET=xp", f"-DXBOXRECOMP_XP_THUNKS_OBJ={thunks}", "-DXBOXRECOMP_BUILD_TESTS=OFF",
          # Without the game's own effects program: DirectSound does the sound there.
          "-DFORZA_GP_EFFECTS=OFF", "-DFORZA_LTCG=ON", "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON",
          f"-DFORZA_PGO={mode}", f"-DFORZA_PGO_FILE={pgd}"],
@@ -481,10 +472,7 @@ def main():
     pydir, sdl_cmake, vk_include, paddb = deps(ROOT / "deps")
 
     gen = work / "pipeline" / "gen"
-    if a.skip_pipeline and (gen / "recomp_funcs.h").exists():
-        say("lift: reusing work/pipeline/gen")
-    else:
-        pipeline(xbe, work / "pipeline", pydir)
+    pipeline(xbe, work / "pipeline", pydir, reuse=a.skip_pipeline and (work / "pipeline" / "abi").is_dir())
 
     if a.gp_recording:
         gp_effects(Path(a.gp_recording).resolve(), work, cmake, VS_GENERATORS[vs_major])

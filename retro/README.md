@@ -28,10 +28,11 @@ program of the last release, which that command reproduces byte for byte.
 
 What it does beyond the 64-bit build:
 
-- lifts with `forza/mmio_functions_addrmask.json`, then moves the title's
-  floating point into host registers and drops dead ones (`tools.recomp.host_sse`,
-  `x87_locals`, `sse_forms`, `reg_liveness` of the runtime);
-- compiles for SSE without SSE2, with the title's addresses folded into 32 bits;
+- lifts with `forza/mmio_functions_addrmask.json` and the `xp` profile of the
+  runtime's `tools.recomp.optimize`, which moves the title's floating point into
+  host registers and drops dead ones;
+- compiles for SSE without SSE2, with the title's addresses folded into 32 bits
+  (`XBOXRECOMP_PRESET=xp`);
 - links `YY_Thunks_for_WinXP.obj` of
   [YY-Thunks](https://github.com/Chuyu-Team/YY-Thunks) v1.2.3 (MIT, downloaded
   and checked), which supplies what Windows XP lacks;
