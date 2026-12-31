@@ -2,15 +2,19 @@
  * as the game's build puts it, against the lifted function it replaces.
  *
  * Both run from the same state on synthetic inputs (random floats of many
- * kinds, special values, aliased pointers, random constants) under each x87
- * precision and with SSE flush-to-zero off and on. What a caller can see
- * afterwards must be the same bits: the general and SSE registers (except
- * those the declaration calls dead), esp, ebp, the x87 stack top and result,
- * the data the pointers reach and the caller's frame. Not compared: the stack
- * below the caller's stack pointer and the argument area (the callee's), and
- * the x87 condition codes (compiled code reads them only right after a compare).
+ * kinds, special values, values at integers and halves, aliased pointers,
+ * random constants) under each x87 precision and rounding direction and with
+ * the host's flush-to-zero and denormals-are-zero off and on. What a caller
+ * can see afterwards must be the same bits: the general and SSE registers
+ * (except those the declaration calls dead), esp, ebp, the x87 stack (top,
+ * result and the values below it), control and status words, the guest's and
+ * the host's MXCSR, the data the pointers reach and the caller's frame. Not
+ * compared: the stack below the caller's stack pointer, the argument area (the
+ * callee's), and the exception flags of the host's MXCSR, which no lifted code
+ * can read. Two different NaNs are equal only in a floating-point result.
  *
- *     leaf_equiv [iterations per mode]      exit 0: all equal */
+ *     leaf_equiv [iterations per mode] [control word 7F, 27F or 37F]
+ *                                           exit 0: all equal */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,8 +69,16 @@ recomp_func_t recomp_lookup_manual(uint32_t va) { unreachable("an indirect call"
 #define STACK_TOP    0x00E00000u      /* esp at the call */
 #define STACK_LOW    (STACK_TOP - 0x1000u)
 #define STACK_HIGH   (STACK_TOP + 0x200u)
+#define MARKS        3                /* x87 values the caller holds below its arguments */
+#define KINDS        8
+#define HOLDS_NANS(kind) ((kind) == 3 || (kind) == 4)
 
 static uint8_t *guest;
+
+typedef struct Mode {
+    uint16_t control;        /* the guest's x87 control word */
+    uint32_t host, mxcsr;    /* the host's MXCSR (always to nearest) and the guest's */
+} Mode;
 
 static uint64_t rng = 0x9E3779B97F4A7C15ull;
 static uint32_t rnd(void)
@@ -89,6 +101,18 @@ static float special(void)
     return f_of(bits[rnd() % (sizeof bits / sizeof bits[0])]);
 }
 
+/* Zeros, subnormals and the smallest normal numbers, of either sign. */
+static float tiny(void)
+{
+    uint32_t sign = rnd() << 31;
+    switch (rnd() % 4) {
+    case 0: return f_of(sign);
+    case 1: return f_of(sign | (rnd() & 0x007FFFFFu));
+    case 2: return f_of(sign | (0x00800000u + (rnd() & 0x01FFFFFFu)));
+    default: return f_of(sign | (0x1E000000u + (rnd() & 0x03FFFFFFu)));   /* tiny squares */
+    }
+}
+
 /* A float of the iteration's kind. */
 static float value(int kind)
 {
@@ -98,8 +122,32 @@ static float value(int kind)
     case 2: return (float)((unit() * 2.0 - 1.0) * pow(10.0, unit() * 60.0 - 30.0));
     case 3: return rnd() % 4 ? (float)(unit() * 4.0 - 2.0) : special();
     case 4: return f_of(rnd());                                   /* any bits */
+    case 7: return rnd() % 3 ? tiny() : (float)(unit() * 4.0 - 2.0);
     default: return (float)(unit() * 2.0 - 1.0);
     }
+}
+
+/* A double where a conversion to an integer has its edges: at and beside
+ * integers, halves and the powers of two that bound the integer types, the
+ * infinities, zeros and subnormals. */
+static double edge(void)
+{
+    static const double at[] = { 0.0, 1.0, 2.0, 3.0, 255.0, 65536.0, 8388608.0, 16777216.0,
+        1073741824.0, 2147483647.0, 2147483648.0, 4294967295.0, 4294967296.0, 4503599627370496.0,
+        9007199254740992.0, 4611686018427387904.0, 9223372036854775808.0, 18446744073709551616.0 };
+    static const double off[] = { 0.0, 0.0, 0.5, -0.5, 0.25, 0.75, 1.0, -1.0, 1.5 };
+    double v;
+    switch (rnd() % 8) {
+    case 0: case 1: case 2: v = at[rnd() % (sizeof at / sizeof at[0])]; break;
+    case 3: v = (double)(rnd() % 1000); break;
+    case 4: v = (double)rnd(); break;
+    case 5: v = (double)(((uint64_t)rnd() << 32 | rnd()) >> (rnd() % 63 + 1)); break;
+    case 6: v = ldexp(1.0 + unit(), -(int)(rnd() % 1074)); break;    /* down to the subnormals */
+    default: v = rnd() % 4 ? unit() : rnd() % 2 ? INFINITY : ldexp(1.0 + unit(), (int)(rnd() % 1023)); break;
+    }
+    v += off[rnd() % (sizeof off / sizeof off[0])];
+    if (rnd() % 3 == 0) v = nextafter(v, rnd() % 2 ? INFINITY : -INFINITY);
+    return rnd() % 2 ? v : -v;
 }
 
 static void fill_data(int kind)
@@ -137,14 +185,16 @@ static float const_value(int kind)
     static const float pick[] = { 1.0f, 0.5f, 2.0f, -1e-5f, 1e-5f, 1e-6f, 1e-3f, 0.0f, -0.0f, 1e-12f };
     uint32_t k = rnd() % 12;
     if (k < 10) return pick[k];
-    return k == 10 || (kind != 3 && kind != 4) ? value(0) : special();
+    return k == 10 || !HOLDS_NANS(kind) ? value(0) : special();
 }
 
 typedef struct State {
     uint32_t gpr[6], esp, ebp, seh_ebp;
     RecompXmm xmm[8];
-    int fp_top;
-    double fp0;
+    int fp_top, fp_cmp;
+    uint16_t control, status;
+    uint32_t mxcsr, host;
+    double fp[8];                  /* from the top */
     uint8_t data[DATA_SIZE];
     uint8_t frame[STACK_HIGH - STACK_TOP];
 } State;
@@ -155,6 +205,25 @@ static RecompXmm *xmm_reg(int i)
     return r[i];
 }
 
+static void host_mode(const Mode *m)
+{
+#if defined(_M_IX86)
+    unsigned int cw;
+    _controlfp_s(&cw, (m->control & 0x300u) == 0 ? _PC_24 : (m->control & 0x300u) == 0x200u ? _PC_53 : _PC_64,
+                 _MCW_PC);
+#endif
+    _mm_setcsr(m->host);
+}
+
+static void host_plain(void)
+{
+#if defined(_M_IX86)
+    unsigned int cw;
+    _controlfp_s(&cw, _PC_53, _MCW_PC);
+#endif
+    _mm_setcsr(0x1F80u);
+}
+
 static void set_regs(const State *s)
 {
     int i;
@@ -163,6 +232,11 @@ static void set_regs(const State *s)
     g_ebp = s->ebp; g_seh_ebp = s->seh_ebp;
     for (i = 0; i < 8; i++) *xmm_reg(i) = s->xmm[i];
     g_fp_top = s->fp_top;
+    for (i = 0; i < 8; i++) memcpy(&g_fp_stack[(s->fp_top + i) & 7], &s->fp[i], 8);
+    g_fp_control_word = s->control;
+    g_fp_cc = s->status;
+    g_fp_cmp = s->fp_cmp;
+    g_mxcsr = s->mxcsr;
     g_df = 0;
 }
 
@@ -174,10 +248,37 @@ static void capture(State *s, int arg_bytes)
     s->esp = g_esp; s->ebp = g_ebp; s->seh_ebp = g_seh_ebp;
     for (i = 0; i < 8; i++) s->xmm[i] = *xmm_reg(i);
     s->fp_top = g_fp_top;
-    s->fp0 = g_fp_stack[g_fp_top & 7];
+    for (i = 0; i < 8; i++) memcpy(&s->fp[i], &g_fp_stack[(g_fp_top + i) & 7], 8);
+    s->control = g_fp_control_word;
+    s->status = g_fp_cc;
+    s->fp_cmp = g_fp_cmp;
+    s->mxcsr = g_mxcsr;
     memcpy(s->data, guest + DATA, DATA_SIZE);
     memset(s->frame, 0, sizeof s->frame);
     memcpy(s->frame + arg_bytes, guest + STACK_TOP + arg_bytes, sizeof s->frame - arg_bytes);
+}
+
+static uint8_t snapshot[STACK_HIGH - STACK_LOW];
+static uint8_t snapshot_data[DATA_SIZE];
+
+/* One side: from the start state to what it leaves. */
+static void run_side(const LeafCase *c, const Mode *mode, const State *start, void (*side)(void),
+                     int lifted, State *end)
+{
+    memcpy(guest + STACK_LOW, snapshot, sizeof snapshot);
+    memcpy(guest + DATA, snapshot_data, DATA_SIZE);
+    set_regs(start);
+    g_esp = STACK_TOP;
+    if (lifted) {                    /* entered as a call does */
+        const uint32_t ret = 0x00001234u;
+        g_esp -= 4;
+        memcpy(guest + g_esp, &ret, 4);
+    }
+    host_mode(mode);
+    side();
+    end->host = _mm_getcsr();
+    host_plain();
+    capture(end, c->arg_bytes);
 }
 
 static const char *reg_name[14] = { "eax", "ecx", "edx", "ebx", "esi", "edi",
@@ -190,50 +291,56 @@ static int bit_count(uint64_t v) { int n = 0; for (; v; v &= v - 1) n++; return 
 
 static int is_nan32(uint32_t u) { return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu); }
 
-/* Two words: 0 equal, 1 different, 2 both NaNs (which NaN, see run_case). */
-static int word_differs(uint32_t x, uint32_t y)
-{
-    return x == y ? 0 : is_nan32(x) && is_nan32(y) ? 2 : 1;
-}
+enum { SAME = 0, DIFFERENT = 1, WHICH_NAN = 2 /* a result that is a NaN in both */,
+       STATUS = 4 /* only the x87 status word */ };
 
-/* What differs, in why; returns 0 equal, 1 different, 2 different only in
- * which NaN some words hold. */
+/* What differs, in why: a set of the values above. */
 static int differ(const LeafCase *c, const State *a, const State *b, char *why, size_t n)
 {
-    int i, k, d, real = 0, nan = 0;
+    int i, k, seen = SAME, result = c->result_kind == LEAF_FP;
 #define NOTE(...) snprintf(why + strlen(why), n - strlen(why), __VA_ARGS__)
-#define SEEN(x) do { int d_ = (x); real |= d_ == 1; nan |= d_ == 2; } while (0)
     why[0] = 0;
     for (i = 0; i < 6; i++)
-        if (!(c->dead >> i & 1) && (d = word_differs(a->gpr[i], b->gpr[i])) != 0) {
+        if (!(c->dead >> i & 1) && a->gpr[i] != b->gpr[i]) {
             NOTE("%s %08X/%08X ", reg_name[i], a->gpr[i], b->gpr[i]);
-            SEEN(d);
+            seen |= DIFFERENT;
         }
     for (i = 0; i < 8; i++)
-        for (k = 0; k < 4; k++)
-            if (!(c->dead >> (6 + i) & 1) && (d = word_differs(a->xmm[i].u[k], b->xmm[i].u[k])) != 0) {
-                NOTE("%s[%d] %08X/%08X ", reg_name[6 + i], k, a->xmm[i].u[k], b->xmm[i].u[k]);
-                SEEN(d);
-            }
-    if (a->esp != b->esp) { NOTE("esp %08X/%08X ", a->esp, b->esp); SEEN(1); }
-    if (a->ebp != b->ebp || a->seh_ebp != b->seh_ebp) { NOTE("ebp "); SEEN(1); }
-    if (a->fp_top != b->fp_top) { NOTE("fp_top %d/%d ", a->fp_top, b->fp_top); SEEN(1); }
-    if (c->result_kind == LEAF_FP && memcmp(&a->fp0, &b->fp0, 8)) {
-        NOTE("st0 %.9g/%.9g ", a->fp0, b->fp0);
-        SEEN(a->fp0 != a->fp0 && b->fp0 != b->fp0 ? 2 : 1);
+        for (k = 0; k < 4; k++) {
+            uint32_t x = a->xmm[i].u[k], y = b->xmm[i].u[k];
+            if ((c->dead >> (6 + i) & 1) || x == y) continue;
+            NOTE("%s[%d] %08X/%08X ", reg_name[6 + i], k, x, y);
+            seen |= (c->floats >> (6 + i) & 1) && is_nan32(x) && is_nan32(y) ? WHICH_NAN : DIFFERENT;
+        }
+    if (a->esp != b->esp) { NOTE("esp %08X/%08X ", a->esp, b->esp); seen |= DIFFERENT; }
+    if (a->ebp != b->ebp || a->seh_ebp != b->seh_ebp) { NOTE("ebp "); seen |= DIFFERENT; }
+    if (a->fp_top != b->fp_top) { NOTE("fp_top %d/%d ", a->fp_top, b->fp_top); seen |= DIFFERENT; }
+    if (result && memcmp(&a->fp[0], &b->fp[0], 8)) {
+        NOTE("st0 %.17g/%.17g ", a->fp[0], b->fp[0]);
+        seen |= a->fp[0] != a->fp[0] && b->fp[0] != b->fp[0] ? WHICH_NAN : DIFFERENT;
+    }
+    if (memcmp(&a->fp[result], &b->fp[result], MARKS * sizeof a->fp[0])) {
+        NOTE("x87 values below ");
+        seen |= DIFFERENT;
+    }
+    if (a->control != b->control) { NOTE("control word "); seen |= DIFFERENT; }
+    if (a->mxcsr != b->mxcsr) { NOTE("mxcsr "); seen |= DIFFERENT; }
+    if ((a->host ^ b->host) & 0xFFC0u) { NOTE("host mxcsr %04X/%04X ", a->host, b->host); seen |= DIFFERENT; }
+    if (a->status != b->status || a->fp_cmp != b->fp_cmp) {
+        NOTE("status %04X/%04X ", a->status, b->status);
+        seen |= STATUS;
     }
     for (i = 0; i < DATA_SIZE; i += 4) {
         uint32_t x, y;
         memcpy(&x, a->data + i, 4); memcpy(&y, b->data + i, 4);
-        if ((d = word_differs(x, y)) != 0) {
+        if (x != y) {
             NOTE("data+%X %08X/%08X ", i, x, y);
-            SEEN(d);
+            seen |= DIFFERENT;
         }
     }
-    if (memcmp(a->frame, b->frame, sizeof a->frame)) { NOTE("frame "); SEEN(1); }
+    if (memcmp(a->frame, b->frame, sizeof a->frame)) { NOTE("frame "); seen |= DIFFERENT; }
 #undef NOTE
-#undef SEEN
-    return real ? 1 : nan ? 2 : 0;
+    return seen;
 }
 
 static int arg_count(const char *args, char kinds[8])
@@ -253,21 +360,24 @@ static int arg_count(const char *args, char kinds[8])
     return n;
 }
 
-static uint8_t snapshot[STACK_HIGH - STACK_LOW];
-static uint8_t snapshot_data[DATA_SIZE];
+/* Per leaf over all modes. */
+typedef struct Tally {
+    uint64_t runs, which_nan, status, outcomes;
+    int bad, shown;
+    unsigned cover[32];
+} Tally;
 
-static int run_case(const LeafCase *c, int iterations, int pc, int ftz)
+static void run_case(const LeafCase *c, int iterations, const Mode *mode, Tally *t)
 {
     static const uint32_t bufs[4] = { DATA, DATA + 0x100, DATA + 0x200, DATA + 0x304 };
-    char kinds[8], why[512];
-    int nargs = arg_count(c->args, kinds), it, bad = 0, nan_choice = 0, variant;
-    uint64_t signatures = 0;
+    static State start, lifted, native;
+    char kinds[8], why[2048];
+    int nargs = arg_count(c->args, kinds), it, variant;
     memset(leaf_cover, 0, sizeof leaf_cover);
     for (it = 0; it < iterations; it++) {
-        State start, lifted, native;
         uint32_t off = 0, ptrs[8];
         double st0 = 0.0;
-        int i, d, kind = (int)(rnd() % 7), first = (int)(rnd() % 4);
+        int i, d, kind = (int)(rnd() % KINDS), first = (int)(rnd() % 4);
         fill_data(kind);
         for (i = 0; i < c->const_count; i++) {
             float f = const_value(kind);
@@ -288,13 +398,13 @@ static int run_case(const LeafCase *c, int iterations, int pc, int ftz)
                 memcpy(guest + STACK_TOP + off, &f, 4);
                 off += 4;
             } else if (kinds[i] == 'd') {
-                double d = (double)value(kind) * (rnd() % 2 ? 1.0 : 1e6 * unit());
-                memcpy(guest + STACK_TOP + off, &d, 8);
+                double v = rnd() % 2 ? edge() : (double)value(kind) * (rnd() % 2 ? 1.0 : 1e6 * unit());
+                memcpy(guest + STACK_TOP + off, &v, 8);
                 off += 8;
             } else if (kinds[i] == 'e') {
                 ptrs[i] = 0;                  /* the stack pointer: no value to make */
             } else {
-                st0 = (double)value(kind) * (rnd() % 2 ? 1.0 : pow(2.0, unit() * 70.0));
+                st0 = rnd() % 2 ? edge() : (double)value(kind) * (rnd() % 2 ? 1.0 : pow(2.0, unit() * 70.0));
             }
         }
         for (i = 0; i < 6; i++)
@@ -304,46 +414,30 @@ static int run_case(const LeafCase *c, int iterations, int pc, int ftz)
             int k;
             for (k = 0; k < 4; k++) start.xmm[i].u[k] = rnd();
         }
+        /* the arguments on the x87 stack, the caller's values below them, and
+         * other values in the registers that are free */
         start.fp_top = (int)(rnd() % 8);
-        for (i = 0; i < 8; i++) g_fp_stack[i] = value(0);
+        for (i = 0; i < 8; i++) start.fp[i] = (double)value(0) + unit();
+        if (c->fp_args) start.fp[0] = st0;
+        start.control = mode->control;
+        start.status = (uint16_t)(rnd() & 0x4700u);
+        start.fp_cmp = (int)(rnd() % 4) - 1;
+        start.mxcsr = mode->mxcsr;
         memcpy(snapshot, guest + STACK_LOW, sizeof snapshot);
         memcpy(snapshot_data, guest + DATA, DATA_SIZE);
 
-        for (variant = 0; variant < 2; variant++) {
-            double fp_saved[8];
-            memcpy(fp_saved, g_fp_stack, sizeof fp_saved);
-            /* the lifted function, entered as a call does */
-            set_regs(&start);
-            g_fp_stack[start.fp_top & 7] = st0;
-            g_esp = STACK_TOP - 4;
-            memcpy(guest + g_esp, &(uint32_t){ 0x00001234u }, 4);
-            c->lifted();
-            capture(&lifted, c->arg_bytes);
-            /* the inline C, at a call site */
-            memcpy(guest + STACK_LOW, snapshot, sizeof snapshot);
-            memcpy(guest + DATA, snapshot_data, DATA_SIZE);
-            memcpy(g_fp_stack, fp_saved, sizeof fp_saved);
-            set_regs(&start);
-            g_fp_stack[start.fp_top & 7] = st0;
-            g_esp = STACK_TOP;
-            (variant ? c->native_global : c->native_named)();
-            capture(&native, c->arg_bytes);
-            memcpy(guest + STACK_LOW, snapshot, sizeof snapshot);
-            memcpy(guest + DATA, snapshot_data, DATA_SIZE);
-            memcpy(g_fp_stack, fp_saved, sizeof fp_saved);
-            /* Two NaNs met in one SSE add or multiply: the hardware gives the
-             * first. The lifted code leaves that order to the compiler, which
-             * may swap the operands, so its choice changes from build to build;
-             * the leaves give the first. Only inputs of kind 3 and 4 hold NaNs
-             * to begin with: with the others any difference counts. */
+        run_side(c, mode, &start, c->lifted, 1, &lifted);
+        for (variant = 0; variant < LEAF_CALLERS; variant++) {
+            run_side(c, mode, &start, c->native[variant], 0, &native);
+            t->runs++;
             d = differ(c, &lifted, &native, why, sizeof why);
-            if (d == 2 && (kind == 3 || kind == 4)) {
-                nan_choice++;
-            } else if (d) {
-                if (bad < 5)
-                    printf("  %08X pc%d ftz%d %s caller, input kind %d: %s\n", c->addr, pc, ftz,
-                           variant ? "global" : "named", kind, why);
-                bad++;
+            if (d & WHICH_NAN) t->which_nan++;
+            if (d & STATUS) t->status++;
+            if (d & DIFFERENT) {
+                if (t->shown++ < 6)
+                    printf("  %08X control %04X host %04X, caller %s, input kind %d, st0 %.17g: %s\n", c->addr,
+                           mode->control, mode->host, leaf_caller_name[variant], kind, st0, why);
+                t->bad++;
             }
         }
         {
@@ -362,51 +456,70 @@ static int run_case(const LeafCase *c, int iterations, int pc, int ftz)
             sig |= changed && zero ? 8u : 0u;
             for (i = 0; i < nargs; i++)
                 if (kinds[i] == 'u' && lifted.gpr[1] == ptrs[i]) sig |= 16u;
-            sig |= c->result_kind == LEAF_FP && lifted.fp0 != lifted.fp0 ? 32u : 0u;
-            signatures |= 1ull << sig;
+            sig |= c->result_kind == LEAF_FP && lifted.fp[0] != lifted.fp[0] ? 32u : 0u;
+            t->outcomes |= 1ull << sig;
         }
     }
-    printf("%08X pc%d ftz%d: %d runs x 2 callers, %d differ, %d only in which of two NaNs, "
-           "%d outcome classes\n", c->addr, pc, ftz, iterations, bad, nan_choice, bit_count(signatures));
-    for (int k = 0; k < 32; k++)
-        if (leaf_cover[k]) printf("  path %d: %u\n", k, leaf_cover[k]);
-    return bad;
+    for (int k = 0; k < 32; k++) t->cover[k] += leaf_cover[k];
 }
 
 int main(int argc, char **argv)
 {
-    int iterations = argc > 1 ? atoi(argv[1]) : 20000, bad = 0, i, p, ftz;
-    static const int pcs[3] = { 24, 53, 64 };
-#if defined(_WIN32) && defined(RECOMP_FIXED_BASE)
-    guest = VirtualAlloc((void *)(uintptr_t)RECOMP_FIXED_BASE, GUEST_SIZE,
-                         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (guest != (uint8_t *)(uintptr_t)RECOMP_FIXED_BASE) {
-        printf("cannot map guest memory at %08X\n", (unsigned)RECOMP_FIXED_BASE);
+    static const uint16_t words[3] = { 0x007F, 0x027F, 0x037F };
+    static Tally tally[64];
+    int iterations = argc > 1 ? atoi(argv[1]) : 5000, bad = 0, modes = 0, i, p, rc, flush;
+    unsigned only = argc > 2 ? (unsigned)strtoul(argv[2], NULL, 16) : 0;
+#if defined(_WIN32)
+    void *at = NULL;
+#if defined(RECOMP_FIXED_BASE)
+    at = (void *)(uintptr_t)RECOMP_FIXED_BASE;
+#endif
+    guest = VirtualAlloc(at, GUEST_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!guest || (at && guest != (uint8_t *)at)) {
+        printf("cannot map guest memory\n");
         return 2;
     }
 #else
-    guest = calloc(1, GUEST_SIZE);
+    guest = aligned_alloc(4096, GUEST_SIZE);
 #endif
     g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)guest;
-    if (leaf_case_count == 0) {
-        printf("no leaves\n");
-        return 1;
+    if (iterations < 1 || leaf_case_count < 1 || leaf_case_count > 64) {
+        printf("nothing to test\n");
+        return 2;
     }
+    host_plain();
     for (p = 0; p < 3; p++) {
-        for (ftz = 0; ftz < 2; ftz++) {
-#if defined(_M_IX86)
-            unsigned int cw;
-            _controlfp_s(&cw, pcs[p] == 24 ? _PC_24 : pcs[p] == 53 ? _PC_53 : _PC_64, _MCW_PC);
-#else
-            if (pcs[p] != 53) continue;
-#endif
-            g_fp_control_word = (uint16_t)(pcs[p] == 24 ? 0x007F : pcs[p] == 53 ? 0x027F : 0x037F);
-            _mm_setcsr(ftz ? 0x9F80u : 0x1F80u);
-            for (i = 0; i < leaf_case_count; i++)
-                bad += run_case(&leaf_cases[i], iterations, pcs[p], ftz);
+        if (only && words[p] != only) continue;
+        for (rc = 0; rc < 4; rc++) {
+            for (flush = 0; flush < 4; flush++) {
+                const uint32_t bits = (flush & 1 ? 0x8000u : 0u) | (flush & 2 ? 0x0040u : 0u);
+                Mode mode;
+                mode.control = (uint16_t)(words[p] | rc << 10);
+                mode.host = 0x1F80u | bits;
+                mode.mxcsr = 0x1F80u | bits | (uint32_t)rc << 13;
+                modes++;
+                for (i = 0; i < leaf_case_count; i++)
+                    run_case(&leaf_cases[i], iterations, &mode, &tally[i]);
+            }
         }
     }
-    _mm_setcsr(0x1F80u);
-    printf(bad ? "FAIL: %d differences\n" : "PASS: %d leaves\n", bad ? bad : leaf_case_count);
+    if (!modes) {
+        printf("control word %X is not one of 7F, 27F, 37F\n", only);
+        return 2;
+    }
+    for (i = 0; i < leaf_case_count; i++) {
+        const Tally *t = &tally[i];
+        const LeafCase *c = &leaf_cases[i];
+        const int status_dead = (int)(c->dead >> 14 & 1);
+        printf("%08X: %llu comparisons in %d modes, %d differ, %llu in the status word%s, "
+               "%llu in which NaN the result is, %d outcome classes\n", c->addr,
+               (unsigned long long)t->runs, modes, t->bad, (unsigned long long)t->status,
+               t->status && status_dead ? " (not read by any caller)" : "",
+               (unsigned long long)t->which_nan, bit_count(t->outcomes));
+        for (int k = 0; k < 32; k++)
+            if (t->cover[k]) printf("  path %d: %u\n", k, t->cover[k]);
+        bad += t->bad > 0 || (t->status && !status_dead);
+    }
+    printf(bad ? "FAIL: %d of %d leaves differ\n" : "PASS: %d of %d leaves differ\n", bad, leaf_case_count);
     return bad ? 1 : 0;
 }

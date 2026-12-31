@@ -294,6 +294,22 @@ def pipeline(xbe, out, pydir, xp=False):
         say(f"lift: {name} done ({secs:.0f} s)")
 
 
+# ceil and floor: for a NaN the C runtime's own also set the thread's errno,
+# which the inline ones do not.
+PC_NO_LEAF = ("002F8F46", "002F95E7")
+
+
+def pc_leaves(text, host_sse):
+    """recomp_leaf.h for the 64-bit build: without PC_NO_LEAF and, in a tree
+    without host_sse, without the leaves that work in SSE registers."""
+    for addr in PC_NO_LEAF:
+        first = text.index(f"/* RECOMP_LEAF {addr} ")
+        text = text[:first] + text[text.index("/* RECOMP_LEAF ", first + 1):]
+    if not host_sse:
+        text = text[:text.index("#if defined(RECOMP_HOST_SSE)")] + "#endif\n"
+    return text
+
+
 def gp_effects(recording, work, cmake, generator):
     """Compile the game's audio effects program (DSP code) ahead of time: the
     frames the player recorded give forza/src/gp/gp_effects.c, which the
