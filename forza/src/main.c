@@ -1246,6 +1246,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #ifdef FZ_LIFT
     fprintf(stderr, "[LIFT] %s\n", FZ_LIFT);
 #endif
+#ifndef _M_IX86
     {
         const char *const mode = getenv("FZ_NATIVE_HOT");
 #ifdef FZ_NATIVE_FILES
@@ -1254,6 +1255,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
         fprintf(stderr, "[NATIVE] files off, mode %s\n", mode && *mode ? mode : "default");
 #endif
     }
+#endif
     fz_runtime_after_settings();
     /* Sound engine DirectSound: nothing drives the APU, so it is not
      * brought up and its registers stay plain memory (no trap). */
