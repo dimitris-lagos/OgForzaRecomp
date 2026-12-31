@@ -6635,7 +6635,8 @@ extern void sub_003BD490(void);
 extern void sub_003BD6C0(void);
 extern void sub_003BD990(void);
 extern void sub_003C4420(void);
-#ifndef FZ_NATIVE_FILES     /* set where src/native is built: 32-bit x86, MSVC */
+#include "native/native_select.h"
+#ifndef FZ_NATIVE_FILES     /* set where src/native is built: CMakeLists.txt, FORZA_NATIVE_ON */
 #define nat_000120A0 sub_000120A0_gen
 #define nat_00018A70 sub_00018A70_gen
 #define nat_00025800 sub_00025800_gen

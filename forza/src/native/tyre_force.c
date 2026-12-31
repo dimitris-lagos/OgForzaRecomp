@@ -154,7 +154,9 @@ static __forceinline void tf_normalize(__m128 *x, __m128 *y, __m128 *z)
 
 /* fpatan of two floats, y then x in memory, kept as the double the lifted code
  * keeps. By hand and naked: inline assembler in a C function costs it its
- * registers. */
+ * registers. The other form rounds where the lifted code does: not after fpatan;
+ * the caller rounds the plain root. */
+#if defined(_MSC_VER) && defined(_M_IX86)
 static __declspec(naked) double __fastcall tf_atan2(const float *yx)
 {
     __asm {
@@ -190,6 +192,23 @@ static __declspec(naked) double __fastcall tf_sqrt(const float *x)
         ret
     }
 }
+#else
+static __forceinline double tf_atan2(const float *yx)
+{
+    return recomp_atan2(yx[0], yx[1]);
+}
+
+static __forceinline double tf_sqrt_sum(const float *ab)
+{
+    const double a = RECOMP_FP_PC((double)ab[0] * ab[0]), b = RECOMP_FP_PC((double)ab[1] * ab[1]);
+    return RECOMP_FP_PC(sqrt(RECOMP_FP_PC(a + b)));
+}
+
+static __forceinline double tf_sqrt(const float *x)
+{
+    return sqrt((double)*x);
+}
+#endif
 
 /* ---- the friction curves -------------------------------------------------- */
 

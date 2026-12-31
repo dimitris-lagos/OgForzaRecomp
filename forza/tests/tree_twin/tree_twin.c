@@ -114,6 +114,7 @@ void recomp_icall_fail_log(uint32_t va) { stop("call to an unknown function", va
 void recomp_icall_not_code_log(uint32_t va) { stop("call to no code", va); }
 void replay_never_lifted(uint32_t va) { stop("function that was never lifted", va); }
 void replay_entry_hook(uint32_t va) { stop("entry hook of the game", va); }
+void replay_call_lifted(uint32_t va) { stop("native code calls a lifted body that the tree does not have", va); }
 uint64_t xbox_MmioRead(uint32_t va, int size) { (void)size; stop("device register, read", va); }
 void xbox_MmioWrite(uint32_t va, int size, uint64_t v) { (void)size; (void)v; stop("device register, write", va); }
 uint32_t xbox_PortIn(uint32_t port, int width) { (void)width; stop("port, read", port); }
@@ -542,6 +543,48 @@ static void read_xbe(const char *path)
     fprintf(out, "code %08X to %08X, %u bytes equal to the executable\n", g_xbox_code_lo, g_xbox_code_hi, same);
 }
 
+#ifdef TWIN_NATIVE
+/* Around every entry of a native function (ship_part.c, make_glue.py). --plant A: in the last step, one bit of the first
+ * word is changed that the first call of A there has written, outside the stack near esp. */
+extern const uint32_t twin_entries[];
+extern const int twin_entries_n;
+static uint32_t entered[1024], plant_va, planted_at;
+static int plant_now;
+static uint8_t *plant_before;
+void twin_enter(int entry)
+{
+    uint32_t p;
+    entered[entry]++;
+    if (!plant_now || twin_entries[entry] != plant_va)
+        return;
+    if (!plant_before && !(plant_before = VirtualAlloc(NULL, (size_t)pages * FZ_REPLAY_PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)))
+        die("no memory", "");
+    for (p = 0; p < pages; p++)
+        if (hash[p])
+            memcpy(plant_before + (size_t)p * FZ_REPLAY_PAGE, host_of(p), FZ_REPLAY_PAGE);
+}
+void twin_leave(int entry)
+{
+    uint32_t p, k;
+    if (!plant_now || twin_entries[entry] != plant_va)
+        return;
+    for (p = 0; p < pages; p++) {
+        const uint32_t *const was = (const uint32_t *)(plant_before + (size_t)p * FZ_REPLAY_PAGE), *const now = (const uint32_t *)host_of(p);
+        if (!hash[p] || !memcmp(was, now, FZ_REPLAY_PAGE))
+            continue;
+        for (k = 0; k < FZ_REPLAY_PAGE / 4; k++) {
+            const uint32_t a = guest_of(p) + 4 * k;
+            if (was[k] != now[k] && !(a >= head.stack_lo && a < g_esp + 0x400)) {
+                MEM32(a) ^= 1;
+                planted_at = a;
+                plant_now = 0;
+                return;
+            }
+        }
+    }
+}
+#endif
+
 static void why_not(int step)
 {
     if (fault_code == STOP_CODE)
@@ -577,6 +620,9 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--steps")) steps = atoi(v);
         else if (!strcmp(a, "--timeout")) timeout_ms = strtoul(v, NULL, 0) * 1000;
         else if (!strcmp(a, "--fault")) g_twin_fault = atoi(v);
+#ifdef TWIN_NATIVE
+        else if (!strcmp(a, "--plant")) plant_va = strtoul(v, NULL, 0);
+#endif
         else if (!strcmp(a, "--dump")) {
             char *end;
             dump_step = strtol(v, &end, 10);
@@ -609,6 +655,9 @@ int main(int argc, char **argv)
         for (i = 0; i < 16; i++)                      /* the callee may have used them up */
             if (MEM32(state.esp + 4 * i) != args[i])
                 MEM32(state.esp + 4 * i) = args[i];
+#ifdef TWIN_NATIVE
+        plant_now = plant_va && k == steps;
+#endif
         i = run(root);
         for (j = 0; j < calls_n; j++) {
             const Call *c = &calls[j];
@@ -645,6 +694,14 @@ int main(int argc, char **argv)
     for (i = 0; i < 64; i++)
         if (g_twin_passed[i])
             fprintf(out, "fault %d passed %u times, %u with another value\n", i, g_twin_passed[i], g_twin_differs[i]);
+#ifdef TWIN_NATIVE
+    if (twin_entries_n > (int)(sizeof entered / sizeof *entered))
+        die("too many native entries", "");
+    for (i = 0; i < twin_entries_n; i++)
+        fprintf(out, "native %08X %u\n", twin_entries[i], entered[i]);
+    if (plant_va)
+        fprintf(out, "fault planted at %08X\n", planted_at);
+#endif
     fprintf(out, "end\n");
     if (fclose(out))
         die("cannot write ", to);

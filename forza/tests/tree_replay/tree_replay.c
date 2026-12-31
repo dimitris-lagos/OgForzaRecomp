@@ -8,7 +8,13 @@
  *     --steps N      frames to run from each capture (default 1)
  *     --some         the images are part of a set: a function they do not reach is no failure
  *     --only A,B     these functions of functions.def (default: all but "elsewhere")
- *     --identity A,B lifted functions against themselves: what the test can follow
+ *     --identity A,B lifted functions against themselves: what the test can follow.
+ *                    all: every function of functions.def that is wanted
+ *     --precision 24 the title's x87 at 24 bits, whatever the capture has (or 53)
+ *     --plant A      with --mode root: one bit of a word that the last call of A in
+ *                    the frame wrote is changed. exit 0: the frame shows it there
+ *     --fall-back A  the native form of A only calls the lifted one: must be refused
+ *     --self-test    each way into a function runs its body once (x64)
  *     --root A       run this function from the captured registers instead
  *     --samples N    about this many samples of a function (default 200), 0: all
  *     --recapture F  write the first call of the file to folder F as the game would
@@ -17,7 +23,8 @@
  *
  * A capture (src/replay_capture.h) is loaded at the address the XP build has the
  * guest at, and the lifted code runs from it. The first instruction of each
- * tested function is a jump to hook(). At a sample it runs the lifted function,
+ * tested function is a jump to hook(); on x64 glue.c has its name instead, and
+ * calls hook() through replay_enter(). At a sample it runs the lifted function,
  * keeps the registers and the pages that changed, puts everything back, runs the
  * native one and compares; then the lifted function runs once more and the frame
  * goes on, with samples in what it calls. Windows says which pages were written
@@ -77,7 +84,7 @@ typedef struct {
     int how;                         /* RAN ... */
     int stop;                        /* S_... */
     uint32_t code, at;               /* the exception, or the address of a stop; the address a crash touched */
-    uint32_t host_pc;
+    uintptr_t host_pc;
     uint32_t fpu_left;               /* the host's x87 registers not empty at the end */
     unsigned __int64 cycles;
     FzReplayState cpu;
@@ -198,8 +205,26 @@ static void cpu_set(const FzReplayState *s)
     g_mm4.q = s->mm[4]; g_mm5.q = s->mm[5]; g_mm6.q = s->mm[6]; g_mm7.q = s->mm[7];
 }
 /* The host's own FPU: the lifted code calculates on it with the title's precision. */
+#if defined(_M_IX86)
 static __forceinline uint16_t host_cw_get(void) { uint16_t v; __asm { fnstcw v } return v; }
 static __forceinline void host_cw_set(uint16_t v) { __asm { fldcw v } }
+static __forceinline void host_fpu_reset(void) { __asm { fninit } }
+/* The control word, and how many values are left in it; then empty. */
+static __forceinline uint16_t host_fpu_end(uint32_t *left)
+{
+    uint32_t env[7], tags, i;
+    __asm { fnstenv env }
+    __asm { fninit }
+    for (i = 0, tags = env[2]; i < 8; i++, tags >>= 2)
+        *left += (tags & 3) != 3;
+    return (uint16_t)env[0];
+}
+#else   /* x64: the lifted code calculates with SSE2; the guest's own x87 state is compared all the same */
+static __forceinline uint16_t host_cw_get(void) { return 0; }
+static __forceinline void host_cw_set(uint16_t v) { (void)v; }
+static __forceinline void host_fpu_reset(void) { }
+static __forceinline uint16_t host_fpu_end(uint32_t *left) { (void)left; return 0; }
+#endif
 
 static int on_exception(EXCEPTION_POINTERS *x, Result *r)
 {
@@ -207,14 +232,14 @@ static int on_exception(EXCEPTION_POINTERS *x, Result *r)
     if (e->ExceptionCode == EXCEPTION_BREAKPOINT || e->ExceptionCode == EXCEPTION_SINGLE_STEP)
         return EXCEPTION_CONTINUE_SEARCH;
     r->code = e->ExceptionCode;
-    r->host_pc = x->ContextRecord->Eip;
+    r->host_pc = (uintptr_t)e->ExceptionAddress;
     if (e->ExceptionCode == STOP_CODE) {
         r->how = STOPPED;
         r->stop = stopped.stop;
         r->at = stopped.at;
     } else {
         r->how = CRASHED;
-        r->at = e->NumberParameters > 1 ? (uint32_t)e->ExceptionInformation[1] : 0;
+        r->at = e->NumberParameters > 1 ? (uint32_t)(e->ExceptionInformation[1] - (uintptr_t)RECOMP_FIXED_BASE) : 0;
     }
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -222,8 +247,6 @@ static int on_exception(EXCEPTION_POINTERS *x, Result *r)
 static __declspec(noinline) void run(guest_fn f, const FzReplayState *from, Result *r)
 {
     const uint16_t cw = (uint16_t)from->host_control_word;
-    uint32_t env[7];
-    uint32_t i, tags;
     memset(r, 0, sizeof *r);
     cpu_set(from);
     exits.n = exits.locks = 0;
@@ -232,7 +255,7 @@ static __declspec(noinline) void run(guest_fn f, const FzReplayState *from, Resu
     progress = GetTickCount();
     __try {
         unsigned __int64 t;
-        __asm { fninit }
+        host_fpu_reset();
         host_cw_set(cw);
         _mm_setcsr(from->host_mxcsr);
         _mm_lfence();
@@ -244,16 +267,15 @@ static __declspec(noinline) void run(guest_fn f, const FzReplayState *from, Resu
         if (r->code == EXCEPTION_STACK_OVERFLOW)
             _resetstkoflw();
     }
-    __asm { fnstenv env }
-    __asm { fninit }
-    host_cw_set(HARNESS_CW);
+    {
+        const uint16_t cw_end = host_fpu_end(&r->fpu_left);
+        host_cw_set(HARNESS_CW);
+        cpu_get(&r->cpu);
+        r->cpu.host_control_word = cw_end;
+    }
     g_xbox_guest_cpu_preempt = 0;
-    cpu_get(&r->cpu);
-    r->cpu.host_control_word = env[0] & 0xFFFF;
     r->cpu.host_mxcsr = _mm_getcsr() & ~0x3Fu;       /* without the exception flags */
     _mm_setcsr(0x1F80);
-    for (i = 0, tags = env[2]; i < 8; i++, tags >>= 2)
-        r->fpu_left += (tags & 3) != 3;
 }
 
 /* ---- memory ---- */
@@ -383,7 +405,7 @@ typedef struct {
     int returns_set, args;
     int wanted;
     uint32_t calls, native_calls, samples, wrong, not_testable, unstable, fell_back, dead[DEAD_KINDS];
-    uint32_t timed;
+    uint32_t timed, planted, through_gen;  /* through_gen: every time native code went to the lifted body */
     double lifted_ns, native_ns;
     uint32_t found[FAULTS], missed[FAULTS];
     char first_wrong[640], first_stop[160], first_unstable[400];
@@ -411,7 +433,14 @@ static int find(uint32_t va)
     return -1;
 }
 /* Native code that asks for sub_X_gen gets the lifted function. */
-static void note_fall_back(uint32_t va) { if (current >= 0 && fn[current].va == va) fell_back_now = 1; }
+static void note_fall_back(uint32_t va)
+{
+    const int i = find(va);
+    if (current >= 0 && fn[current].va == va)
+        fell_back_now = 1;
+    if (i >= 0 && (phase == P_OWN || phase == P_NATIVE))
+        fn[i].through_gen++;
+}
 void replay_call_lifted(uint32_t va)
 {
     const int i = find(va);
@@ -441,10 +470,9 @@ static void how_it_ended(const Result *r, char *out, size_t size)
     else if (r->how == STOPPED)
         _snprintf(out, size, "%s 0x%08X", stop_name[r->stop], r->at);
     else if (r->how == CRASHED && r->code == EXCEPTION_ACCESS_VIOLATION)
-        _snprintf(out, size, "access violation at guest 0x%08X (code at 0x%08X, see the .map)",
-                  r->at - (uint32_t)RECOMP_FIXED_BASE, r->host_pc);
+        _snprintf(out, size, "access violation at guest 0x%08X (code at 0x%IX, see the .map)", r->at, r->host_pc);
     else
-        _snprintf(out, size, "exception %08X (code at 0x%08X, see the .map)", r->code, r->host_pc);
+        _snprintf(out, size, "exception %08X (code at 0x%IX, see the .map)", r->code, r->host_pc);
     out[size - 1] = 0;
 }
 
@@ -663,6 +691,7 @@ static void plant(Function *f, guest_fn native, const FzReplayState *from, const
 {
     const uint32_t lo = dead_from(l->cpu.esp), hi = l->cpu.esp;
     uint32_t i, k;
+    int on_lifted = 0;
     Result r;
     Diff d;
     fault_at = 0;
@@ -681,10 +710,15 @@ static void plant(Function *f, guest_fn native, const FzReplayState *from, const
         if (fault == F_HANG && f->found[F_HANG])
             continue;
         phase = P_OWN;
+        fell_back_now = 0;
         run(with_fault, from, &r);
         collect();
         compare(f, l, lx, after, &r, from->esp, &d, NULL);
         put_back();
+        if (f->native && fell_back_now) {  /* the fault was laid on lifted code: says nothing about the native */
+            on_lifted = 1;
+            break;
+        }
         if ((d.count != 0) == (fault != F_DEAD))
             f->found[fault]++;
         else {
@@ -693,6 +727,7 @@ static void plant(Function *f, guest_fn native, const FzReplayState *from, const
                    fault == F_DEAD ? "reported as a difference: " : "NOT FOUND", fault == F_DEAD ? d.what : "");
         }
     }
+    f->planted += !on_lifted;
 }
 
 static Exits lifted_exits;
@@ -734,7 +769,7 @@ static void sample(int i, const FzReplayState *from)
 
     current = i;
     if (mode_faults) {
-        if (f->samples - f->not_testable <= 3)
+        if (f->planted < 3)
             plant(f, native, from, &l, &lifted_exits, &after);
     }
     phase = mode_tree ? P_NATIVE : P_OWN;
@@ -772,10 +807,46 @@ static int take_sample(Function *f)
     return n % every == 0;
 }
 
+/* --plant: the word that the last call of one function in a frame wrote */
+static int plant_in = -1;
+static uint32_t plant_calls, plant_last, plant_word;
+static uint8_t *plant_before;
+static void plant_a_word(guest_fn body, uint32_t esp)
+{
+    uint32_t p, k;
+    if (!plant_before && !(plant_before = VirtualAlloc(NULL, pages * FZ_REPLAY_PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)))
+        die("no memory", "");
+    for (p = 0; p < pages; p++)
+        if (page_kind[p] != FZ_REPLAY_ABSENT)
+            memcpy(plant_before + (size_t)p * FZ_REPLAY_PAGE, host_of(p), FZ_REPLAY_PAGE);
+    body();
+    for (p = 0; p < pages; p++) {
+        const uint32_t *was = (const uint32_t *)(plant_before + (size_t)p * FZ_REPLAY_PAGE), *now = (const uint32_t *)host_of(p);
+        if (page_kind[p] == FZ_REPLAY_ABSENT || !memcmp(was, now, FZ_REPLAY_PAGE))
+            continue;
+        for (k = 0; k < FZ_REPLAY_PAGE / 4; k++) {
+            const uint32_t a = guest_of(p) + 4 * k;
+            if (was[k] != now[k] && !(a >= dead_from(esp) && a < esp + 0x400)) {
+                plant_word = a;
+                MEM32(a) ^= 1;
+                return;
+            }
+        }
+    }
+}
+
 /* Every call of a tested function or stub comes here first. */
 static void __cdecl hook(int i)
 {
     Function *const f = &fn[i];
+    if (i == plant_in) {
+        plant_calls++;
+        if (phase == P_NATIVE && plant_calls == plant_last) {
+            f->native_calls++;
+            plant_a_word(f->lifted, g_esp);
+            return;
+        }
+    }
     if (f->is_stub) {
         const uint32_t a = g_esp;
         note_exit(f->va, g_ecx, f->stub_pop > 0 ? MEM32(a + 4) : 0, f->stub_pop > 4 ? MEM32(a + 8) : 0, f->stub_pop > 8 ? MEM32(a + 12) : 0);
@@ -804,7 +875,7 @@ static void __cdecl hook(int i)
         const unsigned __int64 tsc_before = tsc;
         static Exits exits_before;
         exits_before = exits;
-        __asm { fninit }
+        host_fpu_reset();
         host_cw_set(HARNESS_CW);
         cpu_get(&from);
         from.host_control_word = cw;
@@ -820,6 +891,13 @@ static void __cdecl hook(int i)
     }
     f->lifted();
 }
+static int no_way_back(int i)
+{
+    fprintf(stderr, "tree_replay: 0x%08X %s: no way to follow its lifted code\n", fn[i].va, fn[i].name);
+    return 2;
+}
+
+#if defined(_M_IX86)
 static void count_fall_back(int i) { note_fall_back(fn[i].va); }
 
 /* Length of a first instruction of the kinds the compiler puts there, 0: another. */
@@ -882,6 +960,113 @@ static guest_fn put_jump(guest_fn f, void (__cdecl *to)(int), int index, int go_
     return (guest_fn)rest;
 }
 
+typedef struct { uint32_t va; guest_fn gen; } Gen;
+extern const Gen replay_gens[];
+extern const int replay_gens_n;
+
+/* The jumps into the lifted code; 0: done. */
+static int follow(void)
+{
+    int i, k;
+    for (i = 0; i < fns; i++) {
+        const guest_fn f = recomp_lookup(fn[i].va);
+        if (!f || !(fn[i].lifted = put_jump(f, hook, i, 0)))     /* no function; or its first instruction, /hotpatch, /FUNCTIONPADMIN:5 */
+            return no_way_back(i);
+    }
+    /* a wrapped function's lifted body, when native code calls it by its name */
+    for (i = 0; i < replay_gens_n; i++)
+        if ((k = find(replay_gens[i].va)) >= 0 && fn[k].native && !put_jump(replay_gens[i].gen, count_fall_back, k, 1))
+            return no_way_back(k);
+    return 0;
+}
+/* tests/render_replay: a function that is not in fn[] goes to to(index) instead. Its lifted body, NULL: no way. */
+static guest_fn follow_other(uint32_t va, void (__cdecl *to)(int), int index) { return put_jump(recomp_lookup(va), to, index, 0); }
+static int self_test(void) { return 0; }
+#else
+/* glue.c: the lifted bodies under names of their own. Every other name of such a
+ * function leads here with its place in this table. */
+typedef struct { uint32_t va; guest_fn body; } Raw;
+extern const Raw replay_raws[];
+extern const int replay_raws_n;
+static int fn_of_raw[4096];                /* 1 + the place in fn[], 0: not followed */
+static struct { void (*to)(int); int index; } other_of_raw[4096];
+
+void replay_enter(int raw)
+{
+    if (fn_of_raw[raw])
+        hook(fn_of_raw[raw] - 1);
+    else if (other_of_raw[raw].to)
+        other_of_raw[raw].to(other_of_raw[raw].index);
+    else
+        replay_raws[raw].body();
+}
+void replay_fall_back(int raw)
+{
+    const int i = fn_of_raw[raw] - 1;
+    note_fall_back(replay_raws[raw].va);
+    if (i >= 0)
+        fn[i].lifted();
+    else
+        replay_raws[raw].body();
+}
+static int follow(void)
+{
+    int i, k;
+    if (replay_raws_n > (int)(sizeof fn_of_raw / sizeof *fn_of_raw))
+        die("too many wrapped functions", "");
+    for (k = 0; k < replay_raws_n; k++)
+        if ((i = find(replay_raws[k].va)) >= 0) {
+            fn_of_raw[k] = i + 1;
+            fn[i].lifted = replay_raws[k].body;
+        }
+    for (i = 0; i < fns; i++)
+        if (!fn[i].lifted)                 /* no wrapper in the game: name it in REPLAY_ALSO */
+            return no_way_back(i);
+    return 0;
+}
+
+/* tests/render_replay: a function that is not in fn[] goes to to(index) instead. Its lifted body, NULL: no way. */
+static guest_fn follow_other(uint32_t va, void (*to)(int), int index)
+{
+    int k;
+    for (k = 0; k < replay_raws_n; k++)
+        if (replay_raws[k].va == va) {
+            other_of_raw[k].to = to;
+            other_of_raw[k].index = index;
+            return replay_raws[k].body;
+        }
+    return NULL;
+}
+
+static uint32_t bodies;
+static void a_body(void) { bodies++; }
+extern void sub_000DD220(void);
+extern void sub_000DD220_gen(void);
+/* Name, address and lookup lead to the hook, the hook to the body: once each. */
+static int self_test(void)
+{
+    const int i = find(0x000DD220u);
+    void (*volatile address)(void) = sub_000DD220;
+    const guest_fn looked_up = recomp_lookup(0x000DD220u);
+    uint32_t way, bad = 0;
+    fn[i].lifted = a_body;
+    for (way = 0; way < 4; way++) {
+        const uint32_t through = fn[i].through_gen;
+        static const char *const name[] = { "a call by name", "a call by address", "a lookup", "the lifted body by name" };
+        phase = way == 3 ? P_OWN : P_LIFTED;
+        bodies = 0;
+        if (way == 0) sub_000DD220();
+        else if (way == 1) address();
+        else if (way == 2) looked_up();
+        else sub_000DD220_gen();
+        printf("%s: the body ran %u times, %u fallbacks\n", name[way], bodies, fn[i].through_gen - through);
+        bad += bodies != 1 || fn[i].through_gen - through != (way == 3);
+    }
+    printf("%s\n", bad ? "FAILED" : "passed");
+    return bad != 0;
+}
+#endif
+
 /* ---- captures ---- */
 static uint8_t *hold(uint32_t guest, uint32_t size)
 {
@@ -891,6 +1076,7 @@ static uint8_t *hold(uint32_t guest, uint32_t size)
     return want;
 }
 
+static int precision;                      /* --precision, 0: as captured */
 static void load(const char *path)
 {
     FILE *f = fopen(path, "rb");
@@ -938,6 +1124,10 @@ static void load(const char *path)
     }
     forget();
     undo_forget();
+    for (i = 0; i < h.entries && precision; i++) {
+        states[i].fp_control_word = (states[i].fp_control_word & ~0x300u) | (precision == 53 ? 0x200 : 0);
+        states[i].host_control_word = 0;
+    }
     for (i = 0; i < h.entries; i++)        /* an x64 capture has no x87: the title's precision then */
         if (!states[i].host_control_word)
             states[i].host_control_word = states[i].fp_control_word & 0x300 ? 0x027F : 0x007F;
@@ -1026,6 +1216,7 @@ static int frame_native(const FzReplayState *from)
         frame_stopped(&l);
         return 0;
     }
+    plant_calls = 0;
     run(root, from, &n);
     collect();
     memset(&d, 0, sizeof d);
@@ -1038,9 +1229,24 @@ static int frame_native(const FzReplayState *from)
         frame_wrong("lifted code, run twice", &d, from);
     }
     phase = P_NATIVE;
+    plant_last = plant_calls;              /* of the run just made */
+    plant_calls = plant_word = 0;
     run(root, from, &n);
     collect();
     compare(&frame_result, &l, &lifted_exits, &after, &n, from->esp, &d, frame_result.dead);
+    if (plant_in >= 0) {
+        uint32_t want = plant_word ? *(uint32_t *)(shadow + (size_t)(plant_word < FZ_REPLAY_CONTIG ? plant_word
+                                         : plant_word - FZ_REPLAY_CONTIG + ram_pages * FZ_REPLAY_PAGE)) : 0;
+        const uint32_t page = plant_word & ~(FZ_REPLAY_PAGE - 1u);
+        for (i = 0; i < after.n; i++)
+            if (guest_of(after.page[i]) == page)
+                want = *(uint32_t *)(after.data + i * FZ_REPLAY_PAGE + (plant_word - page));
+        i = plant_word && d.count && MEM32(plant_word) != want;
+        printf("%s: a bit planted at 0x%08X after call %u: %s (%u words different, first at 0x%08X)\n", capture_name, plant_word,
+               plant_last, !plant_word ? "NOTHING WRITTEN" : i ? "found" : "NOT FOUND", d.count, d.at);
+        frame_result.found[F_VALUE] += i != 0;
+        frame_result.missed[F_VALUE] += i == 0;
+    }
     put_back();
     if (d.count)
         frame_wrong("the frame", &d, from);
@@ -1107,22 +1313,25 @@ static int some;                    /* --some: other images reach what these do 
 static int report(void)
 {
     int i, k, bad = 0;
-    printf("\n%-10s %-28s %8s %7s %6s %7s %6s %10s %10s  %s\n", "function", "native", "calls", "samples", "differ", "no test",
-           "lifted", "lifted ns", "native ns", "");
+    printf("\n%-10s %-28s %8s %7s %6s %7s %7s %6s %8s %10s %10s  %s\n", "function", "native", "calls", "samples", "differ", "no test",
+           "native", "lifted", "to _gen", "lifted ns", "native ns", "");
     for (i = 0; i < fns && !mode_root; i++) {
         const Function *f = &fn[i];
         const uint32_t tested = f->samples - f->not_testable;
+        const uint32_t ran_native = f->native && tested > f->fell_back + f->wrong ? tested - f->fell_back - f->wrong : 0;
         const char *say;
         if (f->is_stub || !f->wanted)
             continue;
         say = f->wrong ? "DIFFERENT" : f->unstable ? "UNSTABLE" : !f->calls ? "NOT REACHED" : !f->samples ? "NOT SAMPLED"
             : !tested ? "NOT TESTABLE" : tested == f->fell_back ? "LIFTED PATH ONLY" : "equal";
-        if (mode_faults)
+        if (mode_faults && !(tested && tested == f->fell_back))
             for (k = 0; k < FAULTS; k++)
                 if (f->missed[k] || (tested && !f->found[k] && (k != F_VALUE || f->returns_set & (R_FP | R_EAX | R_AX | R_AL))))
                     say = "FAULT NOT FOUND";
         bad += strcmp(say, "equal") != 0 && !(some && !f->calls && !f->wrong);
-        printf("0x%08X %-28s %8u %7u %6u %7u %6u ", f->va, f->name, f->calls, f->samples, f->wrong, f->not_testable, f->fell_back);
+        /* native: samples that ran the native code to its end and were equal */
+        printf("0x%08X %-28s %8u %7u %6u %7u %7u %6u %8u ", f->va, f->name, f->calls, f->samples, f->wrong, f->not_testable, ran_native,
+               f->fell_back, f->through_gen);
         if (f->timed)
             printf("%10.1f %10.1f  %s\n", f->lifted_ns / f->timed, f->native_ns / f->timed, say);
         else
@@ -1154,6 +1363,11 @@ static int report(void)
     for (k = 0; k < DEAD_KINDS && mode_root; k++)
         if (frame_result.dead[k])
             printf("    dead, differs: %s in %u\n", dead_name[k], frame_result.dead[k]);
+    if (plant_in >= 0) {                   /* here the frame has to differ */
+        bad = !frame_result.found[F_VALUE] || frame_result.missed[F_VALUE];
+        printf("%s\n", bad ? "FAILED" : "passed");
+        return bad ? 1 : 0;
+    }
     bad += frame_result.wrong != 0;
     if (mode_root) {
         uint32_t reached = 0;
@@ -1253,13 +1467,16 @@ static void want(uint32_t va)
 }
 static void identity(uint32_t va)
 {
-    if (find(va) < 0)
+    const int i = find(va);
+    if (i < 0)
         add(va, "(lifted against itself)", NULL, "eax ecx edx xmm0 fp")->wanted = 1;
     else {
-        fprintf(stderr, "tree_replay: 0x%08X is in functions.def, not for --identity\n", va);
-        exit(2);
+        fn[i].native = NULL;
+        fn[i].name = "(lifted against itself)";
+        fn[i].wanted = 1;
     }
 }
+static void falls_back(void) { note_fall_back(fn[current].va); fn[current].lifted(); }
 
 /* The registers and stack of the call at 0x000B2520, made up around a call of a
  * function whose ecx may be the race: for replay_capture.c they are the real ones. */
@@ -1290,17 +1507,13 @@ static int recapture(const FzReplayState *s, const char *folder)
     return fz_capture_armed != 0;
 }
 
-typedef struct { uint32_t va; guest_fn gen; } Gen;
-extern const Gen replay_gens[];
-extern const int replay_gens_n;
-
 int main(int argc, char **argv)
 {
     const char *files[256], *xbe = NULL;
     char *only = NULL, *same = NULL;
     const char *folder = NULL;
-    uint32_t root = 0;
-    int i, k, n = 0;
+    uint32_t root = 0, plant_va = 0, lifted_only = 0;
+    int i, k, n = 0, test_self = 0;
 
     hold(0, ((uint32_t)RECOMP_ADDR_MASK & 0x7FFFFFFFu) + 1);       /* before anything else takes the place */
     hold(FZ_REPLAY_CONTIG, ((uint32_t)RECOMP_ADDR_MASK & 0x7FFFFFFFu) + 1);
@@ -1324,6 +1537,10 @@ int main(int argc, char **argv)
             some = 1;
             continue;
         }
+        if (!strcmp(a, "--self-test")) {
+            test_self = 1;
+            continue;
+        }
         if (!v)
             die("no value for ", a);
         i++;
@@ -1334,6 +1551,9 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--root")) root = strtoul(v, NULL, 0);
         else if (!strcmp(a, "--recapture")) folder = v;
         else if (!strcmp(a, "--only")) only = argv[i];
+        else if (!strcmp(a, "--plant")) plant_va = strtoul(v, NULL, 0);
+        else if (!strcmp(a, "--fall-back")) lifted_only = strtoul(v, NULL, 0);
+        else if (!strcmp(a, "--precision") && (!strcmp(v, "24") || !strcmp(v, "53"))) precision = atoi(v);
         else if (!strcmp(a, "--identity")) same = argv[i];
         else if (!strcmp(a, "--mode") && !strcmp(v, "own")) ;
         else if (!strcmp(a, "--mode") && !strcmp(v, "tree")) mode_tree = 1;
@@ -1341,9 +1561,10 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--mode") && !strcmp(v, "faults")) { mode_faults = 1; timeout_ms = 1000; }
         else die("unknown option ", a);
     }
-    if (!n || !xbe) {
+    if ((!n && !test_self) || !xbe) {
         fprintf(stderr, "usage: tree_replay --xbe <default.xbe> [--mode own|tree|root|faults] [--steps N] [--only A,B] "
-                        "[--identity A,B] [--root A] [--samples N] [--timeout S] <capture.fzr>...\n");
+                        "[--identity A,B|all] [--precision 24|53] [--plant A] [--fall-back A] [--root A] [--samples N] "
+                        "[--timeout S] <capture.fzr>...\n");
         return 2;
     }
     if (only) {
@@ -1351,23 +1572,24 @@ int main(int argc, char **argv)
             fn[i].wanted = 0;
         each(only, want);
     }
-    if (same)
+    if (same && !strcmp(same, "all")) {
+        for (i = 0; i < fns; i++)
+            if (fn[i].wanted && !fn[i].is_stub)
+                identity(fn[i].va);
+    } else if (same)
         each(same, identity);
+    if (lifted_only) {
+        want(lifted_only);
+        fn[find(lifted_only)].native = falls_back;
+    }
+    if (plant_va && (!mode_root || (plant_in = find(plant_va)) < 0))
+        die("--plant wants --mode root and a function of functions.def", "");
     read_xbe(xbe);
     recomp_dispatch_init();
-    for (i = 0; i < fns; i++) {
-        const guest_fn f = recomp_lookup(fn[i].va);
-        fn[i].lifted = f ? put_jump(f, hook, i, 0) : NULL;
-        if (!fn[i].lifted) {
-            fprintf(stderr, "tree_replay: 0x%08X %s: %s\n", fn[i].va, fn[i].name,
-                    f ? "its lifted code begins with an instruction this program does not know (/hotpatch, /FUNCTIONPADMIN:5)" : "no lifted function there");
-            return 2;
-        }
-    }
-    /* a wrapped function's lifted body, when native code calls it by its name */
-    for (i = 0; i < replay_gens_n; i++)
-        if ((k = find(replay_gens[i].va)) >= 0 && fn[k].native && !put_jump(replay_gens[i].gen, count_fall_back, k, 1))
-            die("cannot follow the lifted body of ", fn[k].name);
+    if (follow())
+        return 2;
+    if (test_self)
+        return self_test();
 
     {
         LARGE_INTEGER f, a, b;

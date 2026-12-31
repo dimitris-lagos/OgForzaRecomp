@@ -2,12 +2,16 @@
 Run two programs of tree_twin (CMakeLists.txt here) on the same captures and compare them.
 
   compare.py --a <exe> --b <exe> --xbe <default.xbe> --out <folder> [--steps N] [--jobs N]
-             [--live eax,...] [--fault-a N] [--fault-b N] [--gen <tree> --runtime <xboxrecomp>] <capture.fzr>...
+             [--native [--plant A]] [--live eax,...] [--fault-a N] [--fault-b N] [--gen <tree> --runtime <xboxrecomp>] <capture.fzr>...
 
 --a is the reference. Each step has to leave the same registers a caller may rely on, the
 same kernel calls in the same order and the same memory. At the first difference both write
 that page and the differing words are listed. What the calling convention calls dead and the
 stack below esp are listed, not judged; --live names such registers that a caller does read.
+--native: --b has the native functions (TWIN_NATIVE), --a the same tree without. A native
+function may do without a lock and call directly what the title calls through a pointer, so
+locks and pointers are listed, not judged; how often each entry ran is printed, none is a
+failure. --plant A: a wrong bit after the native function A, which has to show.
 --gen and --runtime: every call through a pointer has to go to a function that
 tools.recomp.reg_liveness counts as reachable through one.
 exit 0: equal; 1: a difference; 2: the comparison itself failed.
@@ -21,11 +25,16 @@ import sys
 
 JUDGED = ("reg", "call", "page", "stopped", "returned")
 WORDS_SHOWN = 24
+LOCKS = ("115", "126", "132")            # RtlEnter-, RtlLeave-, RtlTryEnterCriticalSection, as tree_twin writes them
+
+
+native_runs = []
 
 
 def run(exe, args, capture, out, fault, extra=()):
     cmd = [exe, "--xbe", args.xbe, "--out", out, "--steps", str(args.steps), "--timeout", str(args.timeout)]
     cmd += ["--fault", str(fault)] if fault else []
+    cmd += ["--plant", args.plant] if args.plant and exe == args.b else []
     p = subprocess.run(cmd + list(extra) + [capture], capture_output=True, text=True)
     if p.returncode not in (0, 3):
         raise RuntimeError("%s on %s: exit %d %s" % (exe, os.path.basename(capture), p.returncode, p.stderr.strip()))
@@ -48,7 +57,7 @@ def read(path):
                 if key in s:
                     raise RuntimeError("%s: written twice: %s" % (path, line.strip()))
                 s[key] = value
-            elif w[0] in ("pointer", "called"):
+            elif w[0] in ("pointer", "called", "native"):
                 seen.setdefault(w[0], {})[int(w[1], 16)] = int(w[2])
             elif w[0] in ("capture", "code"):
                 head.append(line.strip())
@@ -56,6 +65,24 @@ def read(path):
     if not ended:
         raise RuntimeError("%s is cut short" % path)
     return head, steps, seen
+
+
+def without_locks(steps):
+    """The kernel calls but for the locks, counted anew."""
+    out, locks = {}, 0
+    for n, s in steps.items():
+        calls = 0
+        out[n] = {}
+        for (kind, name), value in s.items():
+            if kind == "call":
+                what = name.split("_")[1]
+                if what in LOCKS:
+                    locks += 1
+                    continue
+                calls += 1
+                name = "%d_%s" % (calls, what)
+            out[n][(kind, name)] = value
+    return out, locks
 
 
 def words(a, b, page):
@@ -74,6 +101,10 @@ def compare(args, capture):
     (head_a, a, seen_a), (head_b, b, seen_b) = read(sides[0][3]), read(sides[1][3])
     if head_a != head_b:
         raise RuntimeError("%s: not the same start: %s / %s" % (name, head_a, head_b))
+    locks = None
+    if args.native:
+        (a, locks_a), (b, locks_b) = without_locks(a), without_locks(b)
+        locks = "locks taken: a %d, b %d" % (locks_a, locks_b)
     live = {("other", r) for r in args.live.split(",") if r}
     lines, listed, equal = [], {}, True
     for n in sorted(set(a) | set(b)):
@@ -117,7 +148,11 @@ def compare(args, capture):
         lines.append("  dead, differs: %s in %d of %d steps" % (what, len(where), last))
     for s, seen in (("a", seen_a), ("b", seen_b)):
         lines += ["  %s" % line.strip() for line in open(sides[0 if s == "a" else 1][3]) if line.startswith("fault ")]
-    if equal and seen_a.get("pointer") != seen_b.get("pointer"):
+    if locks:
+        ran = {v: n for v, n in seen_b.get("native", {}).items() if n}
+        lines.append("  %s; %d native entries ran, %d calls" % (locks, len(ran), sum(ran.values())))
+        native_runs.append(seen_b.get("native", {}))
+    elif equal and seen_a.get("pointer") != seen_b.get("pointer"):
         equal = False
         lines.append("  the calls through pointers are not the same")
     return equal, lines, set(seen_a.get("pointer", {}))
@@ -132,6 +167,8 @@ def main():
     ap.add_argument("--steps", type=int, default=4)
     ap.add_argument("--timeout", type=int, default=20)
     ap.add_argument("--jobs", type=int, default=3, help="captures at a time, two programs each")
+    ap.add_argument("--native", action="store_true", help="--b has the native functions")
+    ap.add_argument("--plant", help="with --native: address of the native function that gets a wrong bit")
     ap.add_argument("--live", default="", help="registers of the kind other to judge as well")
     ap.add_argument("--fault-a", type=int, default=0)
     ap.add_argument("--fault-b", type=int, default=0)
@@ -148,6 +185,17 @@ def main():
         ok &= equal
         reached |= targets
         print("\n".join(lines))
+    if args.native:
+        totals = {}
+        for one in native_runs:
+            for va, n in one.items():
+                totals[va] = totals.get(va, 0) + n
+        ran = sorted((v for v, n in totals.items() if n), key=lambda v: -totals[v])
+        print("native entries: %d of %d ran: %s" % (len(ran), len(totals), ", ".join("%08X %d" % (v, totals[v]) for v in ran)))
+        print("not entered from lifted code: %s" % ", ".join("%08X" % v for v in sorted(totals) if not totals[v]))
+        ok &= bool(ran)
+        if args.plant and not any("fault planted at" in x and not x.endswith(" 00000000") for _, lines, _ in results for x in lines):
+            raise RuntimeError("no fault was planted: %s does not run in the last step, or writes nothing" % args.plant)
     print("%d functions reached through a pointer" % len([v for v in reached if v < 0xFE000000]))
     if args.gen:
         sys.path.insert(0, args.runtime)

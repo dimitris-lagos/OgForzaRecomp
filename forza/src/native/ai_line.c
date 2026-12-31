@@ -188,6 +188,7 @@ int32_t Track_FindWaypointQuad(uint32_t track, const float *point, int32_t start
  * and every register that lives across the call goes to memory. */
 static __forceinline double line_fsqrt(const float *x)
 {
+#if defined(_MSC_VER) && defined(_M_IX86)
     double r;
     __asm {
         mov eax, x
@@ -196,6 +197,9 @@ static __forceinline double line_fsqrt(const float *x)
         fstp r
     }
     return r;
+#else
+    return sqrt((double)*x);
+#endif
 }
 
 /* The bits of a float the function has just stored, for tests in integer

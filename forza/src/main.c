@@ -31,6 +31,7 @@
  */
 
 #include "launcher.h"
+#include "native/native_select.h"
 #include "recomp_exit_hook.h"
 int fz_dsound_on(void);       /* dsound_hle.c: FZ_DSOUND */
 #include "platform/host_sampler.h"
@@ -1245,6 +1246,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 #ifdef FZ_LIFT
     fprintf(stderr, "[LIFT] %s\n", FZ_LIFT);
 #endif
+    {
+        const char *const mode = getenv("FZ_NATIVE_HOT");
+#ifdef FZ_NATIVE_FILES
+        fprintf(stderr, "[NATIVE] files on, %d kept lifted, mode %s\n", FZ_NATIVE_KEPT_LIFTED, mode && *mode ? mode : "default");
+#else
+        fprintf(stderr, "[NATIVE] files off, mode %s\n", mode && *mode ? mode : "default");
+#endif
+    }
     fz_runtime_after_settings();
     /* Sound engine DirectSound: nothing drives the APU, so it is not
      * brought up and its registers stay plain memory (no trap). */

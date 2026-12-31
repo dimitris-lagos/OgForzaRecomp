@@ -372,7 +372,7 @@ static double ad_asin(float x)
     a = RECOMP_FP_PC(1.0 + v);
     b = RECOMP_FP_PC(1.0 - v);
     a = RECOMP_FP_PC(a * b);
-    return RECOMP_FP_PC(recomp_atan2(v, ad_fsqrt(a)));
+    return recomp_atan2(v, ad_fsqrt(a));     /* fpatan does not round to the guest's precision */
 }
 
 /* A squared length the title's normalisations take as 1 already. The original
@@ -559,7 +559,8 @@ static __forceinline float ad_road_speed(uint32_t waypoint)
     const uint32_t table = *NM_U(AD_ROAD_TABLE), segment = ad_segment((int32_t)waypoint);
     if (!*NM_B(table))
         return NM_K(AD_ROAD_DEFAULT + AD_ROAD_SPEED * 4);
-    return NM_F(MEM32(table + 0x0C))[(uint32_t)MEM16(table + 0x16) * AD_ROAD_SPEED + segment];
+    /* a signed index: without a segment it is -1 */
+    return NM_F(MEM32(table + 0x0C))[(int32_t)((uint32_t)MEM16(table + 0x16) * AD_ROAD_SPEED + segment)];
 }
 
 /* ---- one step of one controller -------------------------------------------------------- */
@@ -809,7 +810,7 @@ static void ad_steer_to_point(const AdStep *c, const float point[3], float way[2
     b = RECOMP_FP_PC(b * first);
     angle = (float)RECOMP_FP_PC(a + b);
 
-    sine = RECOMP_FP_PC(nm_fsin((double)angle));
+    sine = nm_fsin((double)angle);              /* fsin and fcos do not round to the guest's precision either */
     off = (float)fabs((double)AD_F(s, PC_OFFSET));
     speed = AD_F(s, PC_SPEED);
     turn = angle;
@@ -1133,7 +1134,7 @@ static __declspec(noinline) void ad_rev(const AdPc *s, float *throttle, float *b
     w = RECOMP_FP_PC((double)phase * NM_K(AD_K_QUARTER));
     v = RECOMP_FP_PC(v + w);
     v = RECOMP_FP_PC(v * NM_K(AD_K_TWO_PI));
-    v = RECOMP_FP_PC(nm_fcos(v));
+    v = nm_fcos(v);
     v = RECOMP_FP_PC(v + NM_K(NM_ONE));
     v = RECOMP_FP_PC(v * NM_K(NM_HALF));
     *throttle = (float)RECOMP_FP_PC(level * v);

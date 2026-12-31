@@ -2,7 +2,7 @@
 # real race (src/replay_capture.c writes it): the same registers, the same bytes.
 # To add a function, add its line to functions.def.
 #
-#   cmake -S forza/tests/tree_replay -B <build> -A Win32 -D XBOXRECOMP_DIR=<runtime>
+#   cmake -S forza/tests/tree_replay -B <build> -A Win32|x64 -D XBOXRECOMP_DIR=<runtime>
 #         -D REPLAY_GEN=<lifted tree> -D REPLAY_XBE=<default.xbe> [-D REPLAY_CAPTURES=<folder of .fzr files>]
 #   cmake --build <build> --config Release
 #   ctest --test-dir <build> -C Release -V
@@ -11,6 +11,10 @@
 # drops registers this test compares. Best one lifted without the inline leaves
 # (x87_locals without --leaf): then the original code is all there is on that side.
 # It is compiled once; a change of the native code links again in seconds.
+#
+# Win32 is the x87's arithmetic and the assembly of the XP build. x64 is the C
+# forms on SSE2 of the PC build; the lifted code is not changed there while it
+# runs, its names are at build time (make_glue.py --raw-names).
 cmake_minimum_required(VERSION 3.20)
 project(forza_tree_replay C)
 
@@ -23,9 +27,13 @@ set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../xboxrecomp" CACHE PATH 
 if(NOT REPLAY_GEN OR NOT EXISTS "${REPLAY_GEN}/recomp_funcs.h")
     message(FATAL_ERROR "REPLAY_GEN must name a tree of lifted C (recomp_funcs.h not found)")
 endif()
-if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(FATAL_ERROR "Win32 and MSVC only: the arithmetic is the x87's (configure with -A Win32)")
+if(NOT MSVC)
+    message(FATAL_ERROR "MSVC only")
 endif()
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(X64 ON)
+endif()
+set(REPLAY_ALSO 002F9026 CACHE STRING "x64: functions without a wrapper in the game that --identity can name")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 
@@ -33,12 +41,41 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 # a mirror needs no second mapping (memory with a write watch cannot have one).
 math(EXPR _mask "0x80000000 + ${REPLAY_RAM_MB} * 1048576 - 1" OUTPUT_FORMAT HEXADECIMAL)
 add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX RECOMP_ADDR_MASK=${_mask}u RECOMP_FIXED_BASE=0x10010000u)
-add_compile_options(/arch:SSE /bigobj)
+if(X64)
+    add_compile_options(/bigobj)
+else()
+    add_compile_options(/arch:SSE /bigobj)
+endif()
 set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
 
 # The lifted functions. /hotpatch: every one begins with an instruction the test
 # can turn into a jump, and callers assume nothing about it. /Ob1: none is inlined.
 file(GLOB LIFTED CONFIGURE_DEPENDS "${REPLAY_GEN}/recomp_*.c")
+set(TREE ${LIFTED})
+set(GLUE ${CMAKE_CURRENT_BINARY_DIR}/glue.c)
+set(HOT ${CMAKE_CURRENT_BINARY_DIR}/hot_part.c)
+if(X64)
+    set(RAW ${CMAKE_CURRENT_BINARY_DIR}/raw_names.h)
+    set(GLUE_OPTIONS --raw-names ${RAW})
+    set(_also)
+    foreach(_va ${REPLAY_ALSO})
+        list(APPEND _also --also ${_va})
+    endforeach()
+    if(_also)
+        list(APPEND GLUE_OPTIONS ${_also})
+        execute_process(COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/make_glue.py --gen ${REPLAY_GEN}
+                --copy-to ${CMAKE_CURRENT_BINARY_DIR}/changed ${_also}
+            OUTPUT_VARIABLE _names RESULT_VARIABLE _rc OUTPUT_STRIP_TRAILING_WHITESPACE)
+        if(_rc)
+            message(FATAL_ERROR "make_glue.py --copy-to failed")
+        endif()
+        string(REGEX REPLACE "[\r\n]+" ";" _names "${_names}")
+        foreach(_name ${_names})
+            list(REMOVE_ITEM LIFTED ${REPLAY_GEN}/${_name})
+            list(APPEND LIFTED ${CMAKE_CURRENT_BINARY_DIR}/changed/${_name})
+        endforeach()
+    endif()
+endif()
 set(REPLAY_LIFTED_LIB "" CACHE FILEPATH "lifted.lib of another build of the same REPLAY_GEN: spares compiling the tree again")
 if(REPLAY_LIFTED_LIB)
     add_library(lifted STATIC IMPORTED)
@@ -46,11 +83,16 @@ if(REPLAY_LIFTED_LIB)
 else()
     add_library(lifted STATIC ${LIFTED})
     target_include_directories(lifted PRIVATE ${REPLAY_GEN})
-    target_compile_options(lifted PRIVATE /w /MP4 /GS- $<$<CONFIG:Release>:/O2 /Ob1> /hotpatch)
+    if(X64)
+        target_compile_options(lifted PRIVATE /w /MP4 /GS- /FI${RAW})
+        set_source_files_properties(${LIFTED} PROPERTIES OBJECT_DEPENDS ${RAW})
+    else()
+        target_compile_options(lifted PRIVATE /w /MP4 /GS- $<$<CONFIG:Release>:/O2 /Ob1> /hotpatch)
+    endif()
     # Three long vector routines crash VS2019's optimiser (C1001): their file goes without.
     foreach(_file ${LIFTED})
         file(STRINGS ${_file} _long REGEX "^void sub_(002E5930|002E64A0|002E7BC0)\\(void\\)$" LIMIT_COUNT 1)
-        if(_long)
+        if(_long AND NOT X64)
             set_source_files_properties(${_file} PROPERTIES COMPILE_OPTIONS "/Od")
         endif()
     endforeach()
@@ -58,27 +100,39 @@ endif()
 
 # The native functions: src/native/*.c and the marked part of recomp_manual.c.
 file(GLOB NATIVE CONFIGURE_DEPENDS "${SRC}/native/*.c")
-set(GLUE ${CMAKE_CURRENT_BINARY_DIR}/glue.c)
-set(HOT ${CMAKE_CURRENT_BINARY_DIR}/hot_part.c)
-add_custom_command(OUTPUT ${GLUE} ${HOT}
+add_custom_command(OUTPUT ${GLUE} ${HOT} ${RAW}
     COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/make_glue.py --gen ${REPLAY_GEN}
-            --manual ${SRC}/recomp_manual.c --out-glue ${GLUE} --out-hot ${HOT} ${NATIVE}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/make_glue.py ${SRC}/recomp_manual.c ${NATIVE} ${LIFTED})
+            --manual ${SRC}/recomp_manual.c --out-glue ${GLUE} --out-hot ${HOT} ${GLUE_OPTIONS} ${NATIVE}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/make_glue.py ${SRC}/recomp_manual.c ${NATIVE} ${TREE})
 add_library(glue STATIC ${GLUE})
+if(NOT REPLAY_LIFTED_LIB)
+    add_dependencies(lifted glue)          # one of the two writes the files
+endif()
 target_include_directories(glue PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${REPLAY_GEN})
-target_compile_options(glue PRIVATE /w /hotpatch)
+target_compile_options(glue PRIVATE /w $<$<NOT:$<BOOL:${X64}>>:/hotpatch>)
 
-add_executable(tree_replay tree_replay.c ${SRC}/replay_capture.c ${HOT} ${NATIVE})
-target_include_directories(tree_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${SRC}
+add_library(native OBJECT ${SRC}/replay_capture.c ${HOT} ${NATIVE})        # tests/render_replay has them too
+add_dependencies(native glue)
+target_include_directories(native PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${SRC}
     ${XBOXRECOMP_DIR}/templates/runtime ${XBOXRECOMP_DIR}/include ${XBOXRECOMP_DIR}/src ${XBOXRECOMP_DIR}/src/kernel)
-target_link_libraries(tree_replay PRIVATE lifted glue)
-target_link_options(tree_replay PRIVATE /LARGEADDRESSAWARE /DYNAMICBASE:NO /INCREMENTAL:NO
-    /FUNCTIONPADMIN:5 /OPT:NOICF /STACK:33554432 /MAP)
+target_compile_definitions(native PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX RECOMP_ADDR_MASK=${_mask}u RECOMP_FIXED_BASE=0x10010000u)
+target_compile_options(native PUBLIC /bigobj $<$<NOT:$<BOOL:${X64}>>:/arch:SSE>)
+target_link_libraries(native PUBLIC lifted glue)
+target_link_options(native INTERFACE /LARGEADDRESSAWARE /DYNAMICBASE:NO /INCREMENTAL:NO
+    $<$<NOT:$<BOOL:${X64}>>:/FUNCTIONPADMIN:5> /OPT:NOICF /STACK:33554432 /MAP)
+add_executable(tree_replay tree_replay.c)
+target_link_libraries(tree_replay PRIVATE native)
+if(X64)                                    # a guest or host address cut to 32 bits is an error
+    set_source_files_properties(${NATIVE} PROPERTIES COMPILE_OPTIONS "/we4311;/we4312;/we4302")
+endif()
 file(GLOB BATCHES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/native_*.def")
 set_property(SOURCE tree_replay.c APPEND PROPERTY OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/functions.def;${CMAKE_CURRENT_SOURCE_DIR}/stubs.def;${BATCHES}")
 
 enable_testing()
+if(REPLAY_XBE AND X64)
+    add_test(NAME self_test COMMAND tree_replay --xbe ${REPLAY_XBE} --self-test)
+endif()
 if(REPLAY_XBE)
     set(SYN ${CMAKE_CURRENT_BINARY_DIR}/synthetic.fzr)
     add_test(NAME make_synthetic COMMAND Python3::Interpreter
@@ -108,6 +162,14 @@ if(REPLAY_CAPTURES)
     foreach(_mode own tree root)
         add_test(NAME race_${_mode} COMMAND tree_replay --xbe ${REPLAY_XBE} --mode ${_mode} --steps ${REPLAY_STEPS} ${_captures})
     endforeach()
+    # The test itself: lifted code is equal to itself; a changed word below a call
+    # that only the dispatch makes is found; a wrapper that never runs native code is refused.
+    list(GET _captures 0 _first)
+    add_test(NAME race_identity COMMAND tree_replay --xbe ${REPLAY_XBE} --identity all --steps ${REPLAY_STEPS} ${_captures})
+    add_test(NAME race_identity_faults COMMAND tree_replay --xbe ${REPLAY_XBE} --identity all --mode faults ${_captures})
+    add_test(NAME race_plant COMMAND tree_replay --xbe ${REPLAY_XBE} --identity all --mode root --plant 0x000E5A00 ${_captures})
+    add_test(NAME race_fall_back COMMAND tree_replay --xbe ${REPLAY_XBE} --only 0x000E5A00 --fall-back 0x000E5A00 ${_first})
+    set_tests_properties(race_fall_back PROPERTIES PASS_REGULAR_EXPRESSION "0x000E5A00 [^\n]* LIFTED PATH ONLY")
     # The longest one, in three parts that can run side by side (ctest -j). Each part
     # takes every third capture: an early one alone does not reach every function.
     list(LENGTH _captures _n)

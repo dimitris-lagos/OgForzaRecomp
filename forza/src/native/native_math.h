@@ -94,9 +94,17 @@
  *                 from any 32-bit store. Anywhere else it is a movups.
  *   NM_LD(p)      _mm_load_ss: xorps, movss, movss. Where neither fits.
  * A float kept in memory to be a first operand later goes into an NmSlot:
- * stored and loaded as 8 bytes, so the load forwards. */
+ * stored and loaded as 8 bytes, so the load forwards.
+ * On x64 all three are a 4-byte load, and a slot is written as one: movss is one
+ * operation there, a memory operand becomes `mulss reg, [p]` by itself, and
+ * nothing is read beyond the float. */
+#if defined(_M_IX86)
 #define NM_L(reg, p)    ((reg) = _mm_loadl_pi((reg), (const __m64 *)(p)))
 #define NM_M(p)         _mm_loadu_ps(p)
+#else
+#define NM_L(reg, p)    ((reg) = _mm_load_ss((const float *)(p)))
+#define NM_M(p)         _mm_load_ss(p)
+#endif
 #define NM_LD(p)        _mm_load_ss(p)
 #define NM_ST(p, v)     _mm_store_ss((p), (v))
 #define NM_ADD(a, b)    _mm_add_ss((a), (b))
@@ -105,7 +113,11 @@
 #define NM_DIV(a, b)    _mm_div_ss((a), (b))
 
 typedef __declspec(align(8)) struct { float f, unused; } NmSlot;
+#if defined(_M_IX86)
 #define NM_SLOT_ST(slot, v)  _mm_storel_pi((__m64 *)&(slot), (v))
+#else
+#define NM_SLOT_ST(slot, v)  _mm_store_ss(&(slot).f, (v))
+#endif
 #define NM_SLOT_L(reg, slot) NM_L(reg, &(slot).f)
 
 /* The bits of a float, and a float from its bits: integer moves, for copies

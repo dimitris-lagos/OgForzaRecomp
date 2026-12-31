@@ -185,7 +185,7 @@ without it (slower), and `--profile train` makes a program that records a new on
 |---|---|
 | `xboxrecomp/` | submodule: the [xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp) this port builds on (runtime, recompiler, tools), pinned to a tagged commit |
 | `forza/` | the game project: `src/main.c`, `src/recomp_manual.c` (hand-written functions), `seed_functions.json`, `mmio_functions.json`, `CMakeLists.txt`, `build.py`, `tools/gp_replay` (audio effects, section 5) |
-| `forza/src/native/` | functions written by hand for the 32-bit build |
+| `forza/src/native/` | functions written by hand, in the 32-bit and the 64-bit build |
 | `retro/` | scripts and notes for old PCs (Windows XP, 32-bit, section 6) |
 | `CHANGELOG.md` | runtime changes made for this port |
 

@@ -262,9 +262,13 @@ typedef struct { __m128 lo, hi; } WorldBox;
 static __forceinline __m128 corner_load(const uint32_t *corner)
 {
     const float *p = NM_F(*corner);
+#if defined(_M_IX86)
     __m128 v = _mm_setzero_ps();
-    NM_L(v, p);
+    NM_L(v, p);                              /* x and y */
     return _mm_movelh_ps(v, _mm_load_ss(p + 2));
+#else
+    return _mm_movelh_ps(_mm_unpacklo_ps(_mm_load_ss(p), _mm_load_ss(p + 1)), _mm_load_ss(p + 2));
+#endif
 }
 
 /* Does the triangle's own box meet this one? On each axis some corner has to be
@@ -323,7 +327,7 @@ static uint32_t cell_query_box(uint32_t cell, const float *box_at, uint32_t out_
 {
     const uint32_t tris_va = WU(cell, CELL_TRIANGLES), nx = WU(cell, CELL_GRID + GRID_NX);
     uint8_t *tris = NM_B(tris_va);
-    const uint32_t *lists = NM_U(WU(cell, CELL_LISTS));
+    const uint32_t *lists = NM_U(WU(cell, CELL_LISTS));     /* its index is signed: a grid without squares makes it -1 */
     uint32_t *out = NM_U(out_va), found = 0, i, n;
     const uint16_t *list;
     WorldSquares s;
@@ -335,7 +339,7 @@ static uint32_t cell_query_box(uint32_t cell, const float *box_at, uint32_t out_
         return 0;
     world_box_load(&box, box_at);
     if (s.x0 == s.x1 && s.z0 == s.z1) {
-        const uint32_t at = lists[nx * (uint32_t)s.z0 + (uint32_t)s.x0];
+        const uint32_t at = lists[(int32_t)(nx * (uint32_t)s.z0 + (uint32_t)s.x0)];
         if (!at)
             return 0;
         list = (const uint16_t *)NM_B(at);
@@ -350,7 +354,7 @@ static uint32_t cell_query_box(uint32_t cell, const float *box_at, uint32_t out_
     }
 
     for (z = s.z0; z <= s.z1; z++) {
-        const uint32_t *row = lists + nx * (uint32_t)z;
+        const uint32_t *row = lists + (int32_t)(nx * (uint32_t)z);
         for (x = s.x0; x <= s.x1; x++) {
             if (!row[x])
                 continue;

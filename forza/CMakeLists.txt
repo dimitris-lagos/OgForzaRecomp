@@ -82,13 +82,21 @@ set(GAME_SOURCES
 #   src/recomp/recomp_dispatch.h     - binary search dispatch table
 #   src/recomp/recomp_types.h        - register model, ICALL macros, MEM helpers
 
-# Functions of the title written by hand for 32-bit builds (x87 and SSE1);
-# elsewhere recomp_manual.c leads their wrappers to the lifted code.
+# Functions of the title written by hand: always in a 32-bit build (x87 and SSE1),
+# by default in an x64 one; without them recomp_manual.c leads their wrappers to the lifted
+# code. src/native/native_select.h names those that stay lifted all the same.
+set(FORZA_NATIVE_ON OFF)
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(FORZA_NATIVE_ON ON)
+elseif(MSVC)
+    option(FORZA_NATIVE "x64: build src/native in place of the lifted code" ON)
+    set(FORZA_NATIVE_ON ${FORZA_NATIVE})
+endif()
+if(FORZA_NATIVE_ON)
     file(GLOB NATIVE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/native/*.c)
     set_source_files_properties(${NATIVE_SOURCES} PROPERTIES COMPILE_OPTIONS "/Oi;/GS-;/Gy")
     list(APPEND GAME_SOURCES ${NATIVE_SOURCES})
-    set_source_files_properties(src/recomp_manual.c PROPERTIES COMPILE_DEFINITIONS FZ_NATIVE_FILES)
+    set_property(SOURCE src/recomp_manual.c src/main.c APPEND PROPERTY COMPILE_DEFINITIONS FZ_NATIVE_FILES)
 endif()
 
 add_executable(${PROJECT_NAME} WIN32
