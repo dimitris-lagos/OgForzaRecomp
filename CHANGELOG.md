@@ -5,20 +5,19 @@ before they were proposed upstream. Kept from the port's earlier README.
 
 ### 0.17.111 (31 December 2026)
 
-**The PC build can be arranged by a profile, as the Windows XP one is (same runtime)**
+**The PC build is arranged by a profile, as the Windows XP one is (same runtime)**
 
-- **`--profile FILE` works for the PC build too.** The linker lays out the game and
-  the runtime by how often each function and branch ran. The profile comes from four
-  runs: a replay at Silverstone and one at Tokyo, a live race on Vulkan, and
-  Silverstone on OpenGL.
+- **The linker lays out the game and the runtime by how often each function and
+  branch ran.** The profile comes from four runs: a replay at Silverstone and one at
+  Tokyo, a live race on Vulkan, and Silverstone on OpenGL. It holds names and counts,
+  none of the game's code. `build.cmd` downloads it from the release v0.17.111;
+  `--profile none` builds without it.
 - Measured on the development PC: Silverstone 433.3 to 476.1 frames per second and
   Tokyo 315.9 to 337.8 on Direct3D 11, Silverstone 273.9 to 288.4 on Vulkan. The
   slowest 1% of the frames gained 12 to 16%.
 - It fits one compiler (14.29.30133), whole-program optimisation and the audio
-  effects program (README, section 5). Any other build goes without it, as before,
-  and says so.
-- **The profile itself is not published yet**, so `build.cmd` alone gives the same
-  program as 0.17.110.
+  effects program (README, section 5). Any other build goes without it, as 0.17.110
+  did, and says why.
 - Nothing changes in the Windows XP build.
 
 ### 0.17.110 (31 December 2026)

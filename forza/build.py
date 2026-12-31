@@ -92,9 +92,9 @@ PROFILE_URL = "https://github.com/dimitris-lagos/OgForzaRecomp/releases/download
 PROFILE_SHA256 = "ace93d6b2513167ec8b1facce84e418b41f19ce53c06901eb97981fabef0cdfd"
 # The same for the 64-bit build. It fits this compiler, whole-program
 # optimisation and the audio effects program only; any other build goes
-# without. No URL: none is published.
-PC_PROFILE_URL = ""
-PC_PROFILE_SHA256 = ""
+# without. An empty URL: none is published for this version.
+PC_PROFILE_URL = "https://github.com/dimitris-lagos/OgForzaRecomp/releases/download/v0.17.111/forza-pc.pgd.zip"
+PC_PROFILE_SHA256 = "1853d04040318b0673b83c1f041cca8e2773727f9e75a4f05cacd981c8268a17"
 PC_MSVC = "14.29.30133"
 PC_TOOLS = {
     "bin/Hostx64/x64/c1.dll": "a4f864509ab1933ab285d617eab673e225fbd7183a527be1f4b9be0f9624cae3",
