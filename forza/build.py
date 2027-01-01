@@ -60,6 +60,31 @@ VULKAN_SHA256 = "25b867bca1ca2989d2529e645cd848e16bb7c6292bd62a7ce190af89aa671bd
 PADDB_URL = ("https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/"
              "22a98f6339abf4b6ca6cb061443a70e4f7ab252d/gamecontrollerdb.txt")
 PADDB_SHA256 = "0f17831b6a9e0e9fc2f52bf8ab1bef1d30ffd307d966c2118e556db345ea7e96"
+# AMD FSR for the Vulkan back end: its headers, and the signed DLLs it is
+# played with. They come from AMD and are under AMD's own licence.
+FSR_VERSION = "2.4.0"
+FSR_URL = ("https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/"
+           f"v{FSR_VERSION}/Kits/FidelityFX/")
+FSR_FILES = {                  # SHA-256
+    "api/include/ffx_api.h":
+        "4d9dcf243ef5efbf03340a02f16b51a22053243a22e8a9a0b3ce91c26982b4bf",
+    "api/include/ffx_api_loader.h":
+        "18d1901dbbc881e8131b91c65ad44bb3b4a1de6c31435d5b75236f16727ba80e",
+    "api/include/ffx_api_matrix_helpers.h":
+        "f37055b1980562b75295ac0ee3f4b60dd314c8c2f21a41b7d71d9f9070858bd5",
+    "api/include/ffx_api_types.h":
+        "53f07c113a9ba493f297656e4481b6539aed0afc9f3cc8da682aa477d270c46c",
+    "api/include/vk/ffx_api_vk.h":
+        "09ac1855bc4c2f711243d6982909385072ca3f8d30db44d1a82ee5bd637832ad",
+    "docs/license.md":
+        "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb",
+    "signedbin/amd_fidelityfx_loader_vk.dll":
+        "38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9",
+    "signedbin/amd_fidelityfx_upscaler_vk.dll":
+        "4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7",
+    "upscalers/include/ffx_upscale.h":
+        "13091e7fe5fd9c82b1fb7c044b9f08f664d9653f599d2ea500738709236fca4d",
+}
 
 # The sections the disassembler sweeps besides .text (the title's code lives
 # in these too: middleware libraries and the game's own init/UI sections).
@@ -273,7 +298,11 @@ def deps(dep_dir):
             z.extractall(dep_dir)
     paddb = dep_dir / "gamecontrollerdb.txt"
     download(PADDB_URL, paddb, PADDB_SHA256)
-    return pydir, sdl_dir / "cmake", vk_include, paddb
+    fsr = dep_dir / f"FidelityFX-{FSR_VERSION}"
+    for name, digest in FSR_FILES.items():
+        (fsr / name).parent.mkdir(parents=True, exist_ok=True)
+        download(FSR_URL + name, fsr / name, digest)
+    return pydir, sdl_dir / "cmake", vk_include, paddb, fsr
 
 
 def pipeline(xbe, out, pydir, xp=False, reuse=False):
@@ -505,7 +534,7 @@ def main():
     say(f"Visual Studio {vs_major} at {vs_path}; CMake {cmake}")
 
     work = ROOT / "work"
-    pydir, sdl_cmake, vk_include, paddb = deps(ROOT / "deps")
+    pydir, sdl_cmake, vk_include, paddb, fsr = deps(ROOT / "deps")
 
     gen = work / "pipeline" / "gen"
     pipeline(xbe, work / "pipeline", pydir, reuse=a.skip_pipeline and (work / "pipeline" / "abi").is_dir())
@@ -529,6 +558,7 @@ def main():
          f"-DFORZA_SDL3_DIR={sdl_cmake}", f"-DFORZA_PAD_DB={paddb}",
          # Both: a build tree from before Vulkan keeps "off" in its cache.
          "-DXBOXRECOMP_NV2A_VK=ON", f"-DXBOXRECOMP_VULKAN_INCLUDE={vk_include}",
+         f"-DXBOXRECOMP_FSR_SDK={fsr.as_posix()}",
          "-DXBOXRECOMP_BUILD_TESTS=OFF",
          f"-DFORZA_LTCG={'OFF' if a.no_ltcg else 'ON'}",
          "-DFORZA_NATIVE=ON",         # a build folder of an older version keeps its OFF
@@ -553,6 +583,10 @@ def main():
     for name in ("forza_recomp.exe", "SDL3.dll", "gamecontrollerdb.txt", "forza_recomp.map"):
         if (rel / name).exists():
             shutil.copy2(rel / name, out / name)
+    for name in FSR_FILES:
+        if name.endswith(".dll"):
+            shutil.copy2(fsr / name, out / Path(name).name)
+    shutil.copy2(fsr / "docs/license.md", out / "amd_fidelityfx_license.md")
     write_settings(out, game)
     say(f"done: {out / 'forza_recomp.exe'}")
     say("start it with a double-click; the settings window opens first"

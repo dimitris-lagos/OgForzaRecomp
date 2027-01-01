@@ -19,8 +19,8 @@ provide the game; `build.cmd` does the rest.
 | The game's folder | your own dump of the disc | `default.xbe` and the media folders, **retail v1.0** |
 | ~15 GB free disk, 16 GB RAM | | the generated code is large |
 
-Everything else (capstone for Python, SDL3, the Vulkan headers, the gamepad
-database) is downloaded by the script at fixed versions, checked by SHA-256, into `deps\`.
+Everything else (capstone for Python, SDL3, the Vulkan headers, AMD's FSR,
+the gamepad database) is downloaded by the script at fixed versions, checked by SHA-256, into `deps\`.
 
 ## 2. Build
 
@@ -64,11 +64,17 @@ Run `out\forza_recomp.exe`. A settings window opens first:
   game rejects saves written by your console; new saves work normally).
 - **Graphics**: resolution (up to 4K), anti-aliasing, vsync, frame rate. The
   graphics API list holds the ones your build has. Direct3D 11 is the default
-  and the fastest. Vulkan (experimental) needs a Vulkan 1.3 driver, and its
-  first race stutters while the driver compiles the shaders. Direct3D 9 is for
+  and the fastest. Vulkan (experimental) needs a Vulkan 1.3 driver. It
+  compiles its shaders behind the starting title; the first races of a new
+  build may still stutter a little. Direct3D 9 is for
   slow PCs, and the "Low PC" preset picks it. OpenGL is experimental. The rows below the
-  list are the ones the chosen API acts on: edge smoothing (FXAA, SMAA) comes
-  with Vulkan, texture packs with Direct3D 11.
+  list are the ones the chosen API acts on: edge smoothing (FXAA, SMAA) and
+  upscaling come with Vulkan, texture packs with Direct3D 11.
+- **Upscaling** (Vulkan, off by default): AMD FSR 3.1 or 4.1 makes the 3D
+  picture as large as the window from the resolution above. 4.1 needs a Radeon
+  RX 6000 or newer, and its first use stops the game for about 10 seconds. It
+  is no gain everywhere: on an RX 6650 XT, 640x480 to 1440x1080 was slower than
+  drawing the whole picture.
 - **Audio**: the sound engine comes first, either the Xbox's own sound chip
   (emulated) or DirectSound on a software mixer. The rows below it are the
   settings of the engine you chose; the other engine's keep their values.

@@ -3,6 +3,27 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.112 (1 January 2027)
+
+**A newer Vulkan back end, with AMD FSR (runtime forza-2027.01.01)**
+
+- **The Vulkan back end is the newer one of the MIT fork
+  [recomplicated/xboxrecomp](https://github.com/recomplicated/xboxrecomp).**
+- **Upscaling with AMD FSR 3.1 or 4.1**, a new row on the Graphics page, before the
+  start and inside the game. It is off by default and can be changed during a race.
+  The game's instruments are drawn at the full size. FSR 4.1 needs a Radeon RX 6000
+  or newer, and its first use stops the game for about 10 seconds.
+- FSR is no gain everywhere. On an RX 6650 XT at 1440x1080 the whole picture ran at
+  276 frames per second, FSR 3.1 from 640x480 at 235 and FSR 4.1 at 134.
+- **The first race no longer stops for two seconds.** The shaders it needs are
+  compiled while the game starts. With shaders the driver had never seen, the longest
+  frame at the start of the race went from 1930 to 105 ms. The very first picture of
+  such a start can still wait about a second.
+- The runtime also has NVIDIA DLSS. This build leaves it out: no card for it was at
+  hand, so its picture has not been seen.
+- `build.cmd` downloads the FSR headers and DLLs from AMD's repository.
+- Nothing changes in how the Windows XP build runs.
+
 ### 0.17.111 (31 December 2026)
 
 **The PC build is arranged by a profile, as the Windows XP one is (same runtime)**
