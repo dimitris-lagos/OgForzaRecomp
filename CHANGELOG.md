@@ -3,6 +3,25 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.113 (1 January 2027)
+
+**Decals no longer spoil other pictures, and less stutter (runtime forza-2027.01.01.2)**
+
+- **On Vulkan the garage and the car pictures stay right after Apply Decals.** After the
+  decal editor the garage's background, the car's textures and the pictures of other
+  cars could show parts of older pictures. A car picture that was already saved black
+  or damaged comes back when that car is saved again.
+- **Less stutter on Vulkan and Direct3D 11.** The game moved by uneven steps about ten
+  times a second, though the pictures came evenly. In a replay on Vulkan at 73 frames
+  per second uneven steps fell from about 10% to about 1%. Direct3D 11 has the same
+  change; it was not measured there.
+- **Upscaling quality**, a new row on the Graphics page: the scene is drawn at 67, 59,
+  50 or 33% of the resolution, and FSR makes it that large. At 50 and 59% text and
+  instruments are a little softer.
+- Lists in the settings start with "Off". Going through the presets and back to Custom
+  loses nothing.
+- Nothing changes in how the Windows XP build runs.
+
 ### 0.17.112 (1 January 2027)
 
 **A newer Vulkan back end, with AMD FSR (runtime forza-2027.01.01)**

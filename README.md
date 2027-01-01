@@ -70,11 +70,13 @@ Run `out\forza_recomp.exe`. A settings window opens first:
   slow PCs, and the "Low PC" preset picks it. OpenGL is experimental. The rows below the
   list are the ones the chosen API acts on: edge smoothing (FXAA, SMAA) and
   upscaling come with Vulkan, texture packs with Direct3D 11.
-- **Upscaling** (Vulkan, off by default): AMD FSR 3.1 or 4.1 makes the 3D
-  picture as large as the window from the resolution above. 4.1 needs a Radeon
-  RX 6000 or newer, and its first use stops the game for about 10 seconds. It
-  is no gain everywhere: on an RX 6650 XT, 640x480 to 1440x1080 was slower than
-  drawing the whole picture.
+- **Upscaling** (Vulkan, off by default): AMD FSR 3.1 or 4.1 draws the 3D
+  picture at a part of the resolution above, 67, 59, 50 or 33% ("Upscaling
+  quality"), never below 640x480, and makes it as large as that resolution.
+  4.1 needs a Radeon RX 6000 or newer, and its first use stops the game for
+  about 10 seconds. It is no gain everywhere: on an RX 6650 XT, 640x480 to
+  1440x1080 was slower than drawing the whole picture, and to 2560x1440
+  FSR 4.1 alone takes about 10 ms a picture, whatever the percentage.
 - **Audio**: the sound engine comes first, either the Xbox's own sound chip
   (emulated) or DirectSound on a software mixer. The rows below it are the
   settings of the engine you chose; the other engine's keep their values.

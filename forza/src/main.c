@@ -349,6 +349,14 @@ static DWORD WINAPI fz_fence_watch(LPVOID unused)
     return 0;
 }
 extern void nv2a_pb_set_semaphore_resolver(uint32_t (*resolve)(void));
+extern void nv2a_pb_set_ordered_swmethods(uint32_t mask);
+
+/* D3D's software method 8 (CMiniport::SoftwareMethod, 0x3C1C80): its handler
+ * writes the method's own value into two words of PGRAPH's internal RAM and
+ * looks at nothing else, so the executor need not stop for it. The title sends
+ * about ten a second. 5 to 7 and 9 wake a waiter or read registers the push
+ * buffer loaded just before: for those it stops. */
+#define FZ_SWMETHODS_ORDERED (1u << 8)
 
 /* FZ_STEP_PROBE=1 (diagnosis): once a second, the frame step the title
  * stored (+0xEDC of the game object at [0x592984]) as sampled every
@@ -1517,6 +1525,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     /* Forza: hand D3D's GPU semaphore to the push-buffer executor. */
     if (getenv("RECOMP_PB_EXEC"))
         nv2a_pb_set_semaphore_resolver(fz_semaphore_resolve);
+    nv2a_pb_set_ordered_swmethods(FZ_SWMETHODS_ORDERED);
     if (getenv("FZ_VOICE_TRACE") && *getenv("FZ_VOICE_TRACE"))
         CloseHandle(CreateThread(NULL, 0, fz_voice_trace,
                                  (LPVOID)getenv("FZ_VOICE_TRACE"), 0, NULL));
