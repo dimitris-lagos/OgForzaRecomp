@@ -3,6 +3,21 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.114 (2 January 2027)
+
+**Added courses and cars: tyres, best laps, a second way of drawing**
+
+- **Tyres for dirt and snow.** An added course with a file `tyres.txt` puts every car
+  on them while it is loaded (README, "`tyres.txt`").
+- **Best laps of every added course are kept**, each under its course's name. Before,
+  only the first five added courses could keep one, and with another order of the
+  courses a time showed up under the wrong one. Seen in the game: a lap is in the list
+  of its course after a restart, and not in that of the same course reversed.
+- **Cars of Gran Turismo 4 that hold both ways are drawn as that game does**, or in
+  the game's own materials: "Gran Turismo 4 race cars" in the settings.
+- Nothing changes with the original game folder. The Windows XP build has the same
+  code; it has not run there yet.
+
 ### 0.17.113 (1 January 2027)
 
 **Decals no longer spoil other pictures, and less stutter (runtime forza-2027.01.01.2)**

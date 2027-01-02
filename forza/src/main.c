@@ -1034,6 +1034,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                                           lod_names, lod_values, 2);
         recomp_launcher_add_title_setting("Track objects", "track_lod", "FZ_WORLD_LOD",
                                           lod_names, lod_values, 2);
+        {
+            static const char *const gt4_names[] = { "As Gran Turismo 4 draws them", "In Forza's materials" };
+            static const char *const gt4_values[] = { "gt4", "forza" };
+            recomp_launcher_add_title_setting("Gran Turismo 4 race cars", "gt4_cars", "FZ_GT4_CARS",
+                                              gt4_names, gt4_values, 2);
+        }
         /* Less drawn for slow PCs (recomp_manual.c, fz_detail and the car
          * level-of-detail scale): with all of them about 40% fewer draws
          * with eight cars. An empty value keeps the title's own. */
@@ -1210,7 +1216,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
                 "car_lod", "track_lod", "cube_faces", "cube_cull", "world_cull", "world_near",
                 "far_cars", "proj_shadows", "audio_distance", "dsound_fx", "tex_pack",
                 "sync_log", "lod_log", "geo_stats", "tex_log", "agc_log", "dist_log",
-                "vis_native", "kickoff_native", "short_view",
+                "vis_native", "kickoff_native", "short_view", "gt4_cars",
             };
             size_t k;
             for (k = 0; k < sizeof live / sizeof live[0]; k++)

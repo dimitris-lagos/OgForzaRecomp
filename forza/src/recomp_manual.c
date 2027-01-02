@@ -57,6 +57,9 @@ extern volatile uint64_t g_icall_count;
 #include "guest_range.h"
 #include "dsound_hle.h"   /* FZ_DSOUND: DirectSound in software */
 #include "car_list.h"
+#include "course_tyres.h"
+#include "best_laps.h"
+#include "gt4_cars.h"
 #include "track_cull.h"
 #include "title_value.h"
 #include "recomp_settings.h"
@@ -6331,7 +6334,7 @@ static const struct { const char *name; int *read; } fz_live[] = {
     { "FZ_CAR_LOD", &fz_lod_read }, { "FZ_LOD_SCALE", &fz_lod_read },
     { "FZ_LOD_LOG", &fz_lod_log }, { "FZ_TEX_LOG", &fz_tex_log }, { "FZ_AGC_LOG", &fz_agc_log },
     { "FZ_SYNC_LOG", &fz_sync_log }, { "FZ_AUDIO_DIST_LOG", &fz_dist_log },
-    { "FZ_AUDIO_DISTANCE", &fz_dist_mode },
+    { "FZ_AUDIO_DISTANCE", &fz_dist_mode }, { "FZ_GT4_CARS", &gt4_cars_read },
 };
 
 static void fz_settings_again(void)
@@ -6371,6 +6374,74 @@ void sub_000500E0(void)
         fz_settings_again();
     pc_settings_frame();
     sub_000500E0_gen();
+}
+
+/* ── Tyres for the loose ground of a course (course_tyres.c) ── */
+
+extern void sub_00082260_gen(void);
+extern void sub_00082710_gen(void);
+extern void sub_00082940_gen(void);
+void sub_00082260(void) { course_tyres_load(MEM32(g_esp + 4u)); sub_00082260_gen(); }
+void sub_00082940(void) { course_tyres_load(MEM32(g_esp + 4u)); sub_00082940_gen(); }
+void sub_00082710(void) { sub_00082710_gen(); course_tyres_unload(); }
+
+/* ── Best laps of added courses (best_laps.c) ──────────────── */
+
+/* What best_laps.c calls: the lift keeps the names this file mentions. */
+extern void sub_00034180(void);
+extern void sub_000594D0(void);
+extern void sub_00072110(void);
+extern void sub_0007AEF0(void);
+extern void sub_0007B0A0(void);
+extern void sub_0007B880(void);
+extern void sub_00099CF0(void);
+extern void sub_0009A6F0(void);
+extern void sub_0009AE90(void);
+extern void sub_000C4180(void);
+extern void sub_00275B00(void);
+extern void sub_00275B70(void);
+extern void sub_002753B0(void);
+extern void sub_00331220(void);
+
+extern void sub_0032E1A0_gen(void);
+extern void sub_0009A7A0_gen(void);
+extern void sub_0009AA60_gen(void);
+extern void sub_000A2340_gen(void);
+void sub_0032E1A0(void) { best_laps_key(); sub_0032E1A0_gen(); }
+void sub_0009A7A0(void) { if (!best_laps_make()) sub_0009A7A0_gen(); }
+void sub_0009AA60(void) { best_laps_add(sub_0009AA60_gen); }
+void sub_000A2340(void) { best_laps_store(sub_000A2340_gen); }
+
+/* ── Cars drawn as Gran Turismo 4 does (gt4_cars.c) ────────── */
+
+/* What gt4_cars.c calls: the lift keeps the names this file mentions. */
+extern void sub_00025800(void);
+extern void sub_000594D0(void);
+extern void sub_001D8E80(void);
+extern void sub_001D8EA0(void);
+extern void sub_001DAB10(void);
+extern void sub_001F5C30(void);
+extern void sub_001F5C70(void);
+extern void sub_00215140(void);
+extern void sub_00215560(void);
+extern void sub_00216840(void);
+extern void sub_002188A0(void);
+extern void sub_003B78D0(void);
+extern void sub_003BAA40(void);
+extern void sub_003BB5D0(void);
+
+extern void sub_0021ABF0_gen(void);
+void sub_0021ABF0(void)
+{
+    const uint32_t car = g_ecx, material = MEM32(g_esp + 4u), pass = MEM32(g_esp + 8u), section = MEM32(g_esp + 12u);
+    const int both = gt4_cars_before(car, material);
+    g_ecx = car;
+    sub_0021ABF0_gen();
+    if (both) {
+        const uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;
+        gt4_cars_after(car, material, pass, section);
+        g_eax = eax; g_ecx = ecx; g_edx = edx;
+    }
 }
 
 /* ── More than 300 cars (car_list.c) ───────────────────────── */

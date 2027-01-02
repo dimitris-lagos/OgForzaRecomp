@@ -67,6 +67,10 @@ set(GAME_SOURCES
     src/recomp_manual.c
     src/dsound_hle.c        # FZ_DSOUND: DirectSound in software
     src/car_list.c          # more than 300 cars (FZ_CAR_LIST)
+    src/course_tyres.c      # tyres for a dirt or snow course (FZ_COURSE_TYRES)
+    src/best_laps.c         # best laps of added courses
+    src/best_laps_file.c
+    src/gt4_cars.c          # cars drawn as Gran Turismo 4 does (FZ_GT4_CARS)
     src/replay_capture.c    # captures for tests/tree_replay (FZ_REPLAY_CAPTURE)
     src/guest_range.c       # is an address guest memory?
     src/quit_menu.c         # "Quit Game" in the title's menus (FZ_QUIT_MENU)

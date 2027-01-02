@@ -105,6 +105,28 @@ sheets after `CarIcons5.xpr`. `FZ_CAR_LIST=0` in the environment gives the
 original list. That is only for the original game folder: one with more than
 300 cars does not run that way.
 
+The game knows no tyres for dirt or snow. An added course can ask for them with
+a file `tyres.txt` in its folder (`media\Tracks\<course>`) that says `dirt`,
+`snow` or `ice`: while it is loaded every car, yours and the computer's, has
+them. Nothing is bought or saved, and no other course changes. Replays and
+ghosts hold what the driver did, so those recorded on such a course before it
+had the file no longer fit. `FZ_COURSE_TYRES=0` in the environment leaves the
+cars on their own tyres everywhere.
+
+The game's files of best laps have room for 27 courses, 22 of them its own. The
+best laps of an added course are kept in a file of their own beside them,
+`BestLapsByName`, by the name of the course: another order of the courses or
+another game folder mixes nothing up. Times that an older build of the port
+wrote into the five free places are taken over by the courses that have these
+places when the new build first runs, so start it once with the course list you
+have before you change that list.
+
+A car file can hold an added car twice: in the game's own materials, and as the
+pieces of Gran Turismo 4, which the port then draws the way that game does.
+**Gran Turismo 4 race cars** in the settings chooses between the two, also in
+the pause menu. No such car comes with the port, and other cars stay as they
+are.
+
 **A profile that owns an added car belongs to that game folder and to this
 port.** The saves are the same for every game folder. With a folder that lacks
 the car, the port ends with a message that names the car's number, and leaves
