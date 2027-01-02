@@ -6940,7 +6940,11 @@ extern void nat_000B24A0(void);
 void sub_000B24A0(void) { nat_000B24A0(); }
 extern void sub_000B2E00_gen(void);
 extern void nat_000B2E00(void);
-void sub_000B2E00(void) { nat_000B2E00(); }
+/* Race_AdvanceTime, once a frame while the race's clock runs: never in a menu or
+ * a pause. The D-pad steers the car then, and up or down beside it must not end
+ * the steering (input_latch.h). 250 ms: longer than a slow frame. */
+extern void xbox_InputLatchDiagonals(uint32_t ms);
+void sub_000B2E00(void) { xbox_InputLatchDiagonals(250); nat_000B2E00(); }
 extern void sub_000DA050_gen(void);
 extern void nat_000DA050(void);
 void sub_000DA050(void) { nat_000DA050(); }

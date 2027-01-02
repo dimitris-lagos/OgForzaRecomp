@@ -3,6 +3,16 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.116 (2 January 2027)
+
+**Steering with the D-pad no longer stops in the middle of a bend**
+
+- While left or right was held, a touch of up or down ended the steering until the
+  D-pad was let go and pressed again. The rule of one direction at a time is for the
+  menus, and now holds only there. In the builds since 31 December 2026. Tested
+  outside the game.
+- How far the wheels turn at speed is the game's own: less the faster the car goes.
+
 ### 0.17.115 (2 January 2027)
 
 **White course pictures and cups after a race**
