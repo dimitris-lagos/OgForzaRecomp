@@ -3,6 +3,18 @@
 Changes in the runtime ([xboxrecomp fork](https://github.com/dimitris-lagos/xboxrecomp)) made for this port,
 before they were proposed upstream. Kept from the port's earlier README.
 
+### 0.17.115 (2 January 2027)
+
+**White course pictures and cups after a race**
+
+- After a race the list of Arcade events could show white cups, white tiles and
+  half a Road Atlanta tile, until the page was opened again. The menu had loaded
+  its pictures to where an old one still lay on the graphics card, and the old one
+  was written over them. They stay now. Seen in the game with Direct3D 11;
+  Direct3D 9 and OpenGL have the same code and passed the same tests. Vulkan never
+  had the fault.
+- The Windows XP build has the same code; it has not run there yet.
+
 ### 0.17.114 (2 January 2027)
 
 **Added courses and cars: tyres, best laps, a second way of drawing**
